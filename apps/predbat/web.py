@@ -120,6 +120,7 @@ from compare import check_compare_list
 import debug_history
 from web_metrics_dashboard import get_metrics_dashboard_css, get_metrics_dashboard_body
 from predbat_metrics import metrics_handler, metrics_json_handler, metrics, PROMETHEUS_AVAILABLE
+from web_theme import WebTheme
 from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS, MARGINAL_TIME_OFFSETS
 
 
@@ -1067,6 +1068,7 @@ class WebInterface(ComponentBase):
 
         self.annual_page = LazyPage(lambda: make_annual_page(self))
         self.chat_page = LazyPage(lambda: make_chat_page(self))
+        self.theme_page = WebTheme(self)
 
     def web_auth_enabled(self):
         """Return True when a web username or password is configured, so the login gate is active."""

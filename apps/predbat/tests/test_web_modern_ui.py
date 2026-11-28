@@ -12,7 +12,6 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from web import WebInterface
-from web_theme import WebTheme
 
 
 async def check_empty_asset_responses(server, etag, modified):
@@ -57,7 +56,9 @@ async def check_modern_ui_assets():
         (root / "predbat_ui_link.js").symlink_to(root / "secrets.yaml")
         (root / "predbat_ui_directory.js").mkdir()
         interface = WebInterface.__new__(WebInterface)
-        interface.theme_page = WebTheme(SimpleNamespace(storage=SimpleNamespace(load=AsyncMock(return_value=None), age=AsyncMock(return_value=None))))
+        storage = SimpleNamespace(load=AsyncMock(return_value=None), age=AsyncMock(return_value=None))
+        interface.base = SimpleNamespace(components=SimpleNamespace(get_component=lambda name: storage))
+        interface.initialize(web_port=5052)
         app = web.Application()
         interface.default_page = "./plan"
         app.router.add_get("/", interface.html_default)
