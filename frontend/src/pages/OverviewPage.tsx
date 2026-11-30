@@ -14,6 +14,7 @@ import {
   faCloudRain,
   faCloudSun,
   faFan,
+  faGear,
   faHouse,
   faSnowflake,
   faSolarPanel,
@@ -23,23 +24,9 @@ import {
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 
 import GridIcon from '../components/GridIcon'
+import { DEFAULT_HOUSE_POSITIONS, HOUSE_SETTINGS_EVENT, houseImageUrl, loadHouseSettings, type HousePositions } from '../components/houseSettings'
 
-import dayHouse from '../assets/house/day-house.webp'
-import dayCar from '../assets/house/day-car.webp'
-import dayHeatPump from '../assets/house/day-heat-pump.webp'
-import dayCarHeatPump from '../assets/house/day-car-heat-pump.webp'
-import dayHouseSnow from '../assets/house/day-house-snow.webp'
-import dayCarSnow from '../assets/house/day-car-snow.webp'
-import dayHeatPumpSnow from '../assets/house/day-heat-pump-snow.webp'
-import dayCarHeatPumpSnow from '../assets/house/day-car-heat-pump-snow.webp'
-import nightHouse from '../assets/house/night-house.webp'
-import nightCar from '../assets/house/night-car.webp'
-import nightHeatPump from '../assets/house/night-heat-pump.webp'
-import nightCarHeatPump from '../assets/house/night-car-heat-pump.webp'
-import nightHouseSnow from '../assets/house/night-house-snow.webp'
-import nightCarSnow from '../assets/house/night-car-snow.webp'
-import nightHeatPumpSnow from '../assets/house/night-heat-pump-snow.webp'
-import nightCarHeatPumpSnow from '../assets/house/night-car-heat-pump-snow.webp'
+import { SCENE_IMAGES } from '../components/houseImages'
 
 import type { Plan } from '../types/plan'
 import type { PowerFlowData } from '../types/powerFlow'
@@ -71,24 +58,7 @@ type OverviewCardProps = {
   children: ReactNode
 }
 
-const SCENE_IMAGES: Record<string, string> = {
-  'day-house': dayHouse,
-  'day-car': dayCar,
-  'day-heat-pump': dayHeatPump,
-  'day-car-heat-pump': dayCarHeatPump,
-  'day-house-snow': dayHouseSnow,
-  'day-car-snow': dayCarSnow,
-  'day-heat-pump-snow': dayHeatPumpSnow,
-  'day-car-heat-pump-snow': dayCarHeatPumpSnow,
-  'night-house': nightHouse,
-  'night-car': nightCar,
-  'night-heat-pump': nightHeatPump,
-  'night-car-heat-pump': nightCarHeatPump,
-  'night-house-snow': nightHouseSnow,
-  'night-car-snow': nightCarSnow,
-  'night-heat-pump-snow': nightHeatPumpSnow,
-  'night-car-heat-pump-snow': nightCarHeatPumpSnow
-}
+
 
 /*
  * Card starts are measured from the rendered card edges. Only the house-side
@@ -307,6 +277,15 @@ function Detail({ label, value, tone = '', subvalue }: { label: string; value: s
 }
 
 export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries }: OverviewPageProps) {
+  const [houseSettings, setHouseSettings] = useState<{ images: string[], positions: HousePositions | null }>({ images: [], positions: null })
+  const [imageRatio, setImageRatio] = useState(1.25)
+  useEffect(() => {
+    let active = true
+    const reload = () => { void loadHouseSettings().then((settings) => { if (active) setHouseSettings(settings) }).catch(() => {}) }
+    reload()
+    window.addEventListener(HOUSE_SETTINGS_EVENT, reload)
+    return () => { active = false; window.removeEventListener(HOUSE_SETTINGS_EVENT, reload) }
+  }, [])
   const stageRef = useRef<HTMLElement>(null)
   const sceneImageRef = useRef<HTMLImageElement>(null)
   const [connectorGeometry, setConnectorGeometry] = useState<Partial<Record<CardConnectorName, CardConnectorGeometry>>>({})
@@ -348,7 +327,9 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
   const weatherEffectsEnabled = weatherEffectsPreference === 'on'
   const weatherEffect = weatherEffectsEnabled ? getOverviewWeatherEffect(weather?.state ?? null) : null
   const sceneKey = getOverviewSceneKey(powerFlow.sun_state, hasCar, hasHeatPump, weatherEffect === 'snow')
-  const sceneImage = SCENE_IMAGES[sceneKey] ?? dayHouse
+  const customImage = houseSettings.images.includes(sceneKey)
+  const sceneImage = customImage ? houseImageUrl(sceneKey) : SCENE_IMAGES[sceneKey] ?? SCENE_IMAGES['day-house']
+  const customPositions = customImage ? houseSettings.positions ?? DEFAULT_HOUSE_POSITIONS : null
   const isNight = sceneKey.startsWith('night-')
 
   const now = useCurrentTime()
@@ -400,8 +381,9 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
         const cssName = name === 'heatPump' ? 'heat-pump' : name
         const connectorBend = cssNumber(`--overview-card-${cssName}-connector-bend`, bendDistance)
         const bendX = startX + (startsOnLeft ? connectorBend : -connectorBend)
+        const customKey = `card${name[0].toUpperCase()}${name.slice(1)}` as keyof HousePositions
         const target = mapOverviewImagePoint(
-          {
+          customPositions?.[customKey] ?? {
             x: cssNumber(`--overview-card-${cssName}-x`, HOUSE_IMAGE_VIEWBOX.width / 2),
             y: cssNumber(`--overview-card-${cssName}-y`, HOUSE_IMAGE_VIEWBOX.height / 2)
           },
@@ -422,24 +404,25 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
       }
 
       setConnectorGeometry((current) => JSON.stringify(current) === JSON.stringify(nextGeometry) ? current : nextGeometry)
-      const nextGridPoint = {
+      const nextGridPoint = customPositions?.gridEnd ?? {
         x: cssNumber('--overview-card-grid-x', GRID_POINT.x),
         y: cssNumber('--overview-card-grid-y', GRID_POINT.y)
       }
-      const gridBattery = {
+      const gridBattery = customPositions?.gridStart ?? {
         x: cssNumber('--overview-flow-grid-battery-x', 1165),
         y: cssNumber('--overview-flow-grid-battery-y', 745)
       }
-      const gridBend = {
+      const gridBend = customPositions?.gridBend ?? {
         x: cssNumber('--overview-flow-grid-bend-x', 1290),
         y: cssNumber('--overview-flow-grid-bend-y', 900)
       }
+      const path = (points: Array<{x: number, y: number}>) => points.map((point, index) => `${index ? 'L' : 'M'} ${point.x} ${point.y}`).join(' ')
       const nextFlowPaths = {
-        solarToBattery: cssPath('--overview-flow-solar-path', ENERGY_FLOW_PATHS.solarToBattery),
-        batteryToHome: cssPath('--overview-flow-battery-to-home-path', ENERGY_FLOW_PATHS.batteryToHome),
+        solarToBattery: customPositions ? path([customPositions.solarStart, customPositions.solarBend, customPositions.solarEnd]) : cssPath('--overview-flow-solar-path', ENERGY_FLOW_PATHS.solarToBattery),
+        batteryToHome: customPositions ? path([customPositions.homeStart, customPositions.homeBend, customPositions.homeEnd]) : cssPath('--overview-flow-battery-to-home-path', ENERGY_FLOW_PATHS.batteryToHome),
         batteryToGrid: `M ${gridBattery.x} ${gridBattery.y} L ${gridBend.x} ${gridBend.y} L ${nextGridPoint.x} ${nextGridPoint.y}`,
         gridToBattery: `M ${nextGridPoint.x} ${nextGridPoint.y} L ${gridBend.x} ${gridBend.y} L ${gridBattery.x} ${gridBattery.y}`,
-        toCar: cssPath('--overview-flow-car-path', ENERGY_FLOW_PATHS.toCar)
+        toCar: customPositions ? path([customPositions.carStart, customPositions.carBend, customPositions.carEnd]) : cssPath('--overview-flow-car-path', ENERGY_FLOW_PATHS.toCar)
       }
       setFlowPaths((current) => JSON.stringify(current) === JSON.stringify(nextFlowPaths) ? current : nextFlowPaths)
       setGridPoint((current) => current.x === nextGridPoint.x && current.y === nextGridPoint.y ? current : nextGridPoint)
@@ -455,7 +438,7 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
       observer.disconnect()
       window.clearInterval(cssControlTimer)
     }
-  }, [hasCar, hasHeatPump])
+  }, [hasCar, hasHeatPump, customPositions, sceneImage, imageRatio])
 
   return (
     <div className={`overview-page ${isNight ? 'is-night' : ''}`}>
@@ -518,24 +501,29 @@ export default function OverviewPage({ plan, powerFlow, updatedAt, socBoundaries
           )}
 
 
-          {weather && (
-            <button
-              type="button"
-              className="overview-weather-toggle"
-              role="switch"
-              aria-checked={weatherEffectsEnabled}
-              onClick={() => setWeatherEffectsPreference(weatherEffectsEnabled ? 'off' : 'on')}
-            >
-              <FontAwesomeIcon icon={faCloudSun} />
-              <span>Weather effects</span>
-              <span className="overview-weather-toggle-track" aria-hidden="true"><i /></span>
-            </button>
-          )}
+          <div className="overview-display-controls">
+            {weather && (
+              <button
+                type="button"
+                className="overview-weather-toggle"
+                role="switch"
+                aria-checked={weatherEffectsEnabled}
+                onClick={() => setWeatherEffectsPreference(weatherEffectsEnabled ? 'off' : 'on')}
+              >
+                <FontAwesomeIcon icon={faCloudSun} />
+                <span>Weather effects</span>
+                <span className="overview-weather-toggle-track" aria-hidden="true"><i /></span>
+              </button>
+            )}
+            <a className="overview-house-settings" href="./theme#house-images" aria-label="Customise house image" title="Customise house image">
+              <FontAwesomeIcon icon={faGear} aria-hidden="true" />
+            </a>
+          </div>
         </div>
 
-        <figure className="overview-scene">
-          <img ref={sceneImageRef} src={sceneImage} alt={`Isometric home shown in ${sceneKey.replace(/-/g, ' ')} mode`} width="1500" height="1200" />
-          <svg className="overview-flow-lines" viewBox="0 0 1500 1200" aria-hidden="true">
+        <figure className="overview-scene" style={customImage ? { aspectRatio: imageRatio, width: `min(100%, calc((100dvh - 8rem) * ${imageRatio}))` } : undefined}>
+          <img ref={sceneImageRef} src={sceneImage} onLoad={(event) => { const image = event.currentTarget; setImageRatio(image.naturalWidth / image.naturalHeight || 1.25) }} alt={`Isometric home shown in ${sceneKey.replace(/-/g, ' ')} mode`} />
+          <svg className="overview-flow-lines" viewBox="0 0 1500 1200" preserveAspectRatio="none" aria-hidden="true">
             <defs>
               <marker id="overview-arrow-solar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" /></marker>
               <marker id="overview-arrow-battery" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" /></marker>

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 from aiohttp import web
 from web_theme import DEFAULT_THEME, WebTheme, valid_theme
+from tests.test_web_house import run_web_house_tests
 
 
 class MemoryStorage:
@@ -98,5 +99,6 @@ async def check_theme_api():
 def run_web_theme_tests(my_predbat):
     """Run theme API tests in the standard Predbat test suite."""
     asyncio.run(check_theme_api())
+    run_web_house_tests()
     print("PASS: shared theme validation and persistence")
     return False

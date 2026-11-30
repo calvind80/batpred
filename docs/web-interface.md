@@ -480,6 +480,20 @@ Overview uses `predheat.weather` when PredHeat is configured. Otherwise it uses 
 
 The modern `apps.yaml` editor validates these settings and suggests entity IDs from Home Assistant. Open **Configuration > Editor**, enter one of the entity settings, then choose the matching entity from the suggestions. Hover over a setting to read its schema description.
 
+### Customise the Overview house
+
+You can replace the house artwork on Overview from the modern interface's **Theme** page. Custom images and line positions are saved with Predbat, shared between browsers and retained when Predbat is upgraded.
+
+Predbat stores the original PNG or WebP files and `positions.json` in `<config_root>/customisation/house/` (typically `/config/customisation/house/` on Home Assistant). Include this folder in backups.
+
+The house has 16 variations: day or night, with or without snow, and with a car, a heat pump, both or neither. Choose a variation and upload a PNG or WebP image of up to 10 MB. These formats support transparent backgrounds. You can upload only the variations you want; for any variation without a custom image, Overview continues to show the original artwork and its original line positions.
+
+Images are displayed without stretching or cropping. The original artwork uses a 5:4 aspect ratio (1500 × 1200 pixels), which is recommended but not required. All custom images share one set of line positions, so keep the house, solar panels, battery, car and heat pump in the same relative positions across your variations. Different image shapes or layouts may make this harder to achieve.
+
+In **Custom house images**, choose a variation to preview, then choose a line or point and drag the handles to adjust the information-card connectors and the endpoints and bends of the animated energy-flow lines. Before you upload an image, the preview shows the original house. The initial positions match the original house. Use **Save positions** to apply changes or **Cancel** to discard them, and preview other variations to check that the shared positions line up. Uploading or removing an image takes effect immediately and does not change the shared positions.
+
+You can remove individual custom images to restore their original artwork, reset the custom line positions without removing images, or reset all house customisations. Resetting all customisations asks for confirmation.
+
 ### Chart controls
 
 When PredHeat is configured and its enable switch is on, the Charts page includes a **PredHeat** tab. It shows indoor and outdoor temperature history alongside predicted temperatures, the thermostat target and PredHeat's heating target. Choose a 12, 24 or 48-hour forecast; dashed lines identify predictions.

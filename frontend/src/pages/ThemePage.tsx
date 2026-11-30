@@ -3,6 +3,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome'
 import { faArrowTrendUp, faBatteryQuarter, faBatteryHalf, faBatteryThreeQuarters, faBolt, faHouse, faMoon, faSolarPanel, faSun } from '@fortawesome/free-solid-svg-icons'
 import type { IconDefinition } from '@fortawesome/fontawesome-svg-core'
 import GridIcon from '../components/GridIcon'
+import HouseEditor from '../components/HouseEditor'
 import { COLOURS, DEFAULT_THEME, type ColourKey, type ThemeSettings } from '../hooks/useThemeSettings'
 import './ThemePage.css'
 
@@ -52,6 +53,11 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty])
+  useEffect(() => {
+    if (window.location.hash !== '#house-images') return
+    const frame = window.requestAnimationFrame(() => document.getElementById('house-images')?.scrollIntoView())
+    return () => window.cancelAnimationFrame(frame)
+  }, [saved])
   const styles = getComputedStyle(document.documentElement)
   const colour = (key: ColourKey, palette: 'light' | 'dark' = mode) => draft.colours[palette][key] ?? styles.getPropertyValue(`--default-${palette}-${key}`).trim()
   const { low, medium } = draft.socBoundaries
@@ -116,5 +122,6 @@ export default function ThemePage({ saved, draft, setDraft, dirty, error, confli
         <button type="button" disabled={saving} onClick={() => setDraft({ ...draft, socBoundaries: DEFAULT_THEME.socBoundaries })}>Reset battery levels</button>
       </section>
     </>}
+    <HouseEditor />
   </section>
 }

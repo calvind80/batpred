@@ -20,9 +20,34 @@ vm.runInNewContext(compile(source), {
   require(specifier) {
     if (specifier.endsWith('.css')) return {}
     if (specifier.endsWith('/useThemeSettings')) return theme.exports
+    if (specifier.endsWith('/HouseEditor')) return { __esModule: true, default: () => null }
     if (specifier.endsWith('/GridIcon')) return { __esModule: true, default: () => React.createElement('svg', { 'data-icon': 'grid' }) }
     return require(specifier)
   }
+})
+
+test('house image shortcut scrolls to the editor after theme settings load', () => {
+  const component = { exports: {} }
+  const effects = []
+  let scrolled = 0
+  vm.runInNewContext(compile(source), {
+    module: component, exports: component.exports,
+    document: { documentElement: {}, getElementById: id => id === 'house-images' ? { scrollIntoView: () => { scrolled++ } } : null },
+    window: { location: { hash: '#house-images' }, requestAnimationFrame: callback => { callback(); return 1 }, cancelAnimationFrame() {}, addEventListener() {}, removeEventListener() {} },
+    getComputedStyle: () => ({ getPropertyValue: () => '#ffffff' }),
+    require(specifier) {
+      if (specifier === 'react') return { useState: value => [value, () => {}], useEffect: effect => effects.push(effect) }
+      if (specifier.endsWith('.css')) return {}
+      if (specifier.endsWith('/useThemeSettings')) return theme.exports
+      if (specifier.endsWith('/HouseEditor')) return { __esModule: true, default: () => null }
+      if (specifier.endsWith('/GridIcon')) return { __esModule: true, default: () => null }
+      return require(specifier)
+    }
+  })
+  const draft = theme.exports.DEFAULT_THEME
+  component.exports.default({ saved: draft, draft, setDraft() {}, dirty: false, error: '', conflict: false, save: async () => {}, reload: async () => {}, cancel() {} })
+  effects.forEach(effect => effect())
+  assert.equal(scrolled, 1)
 })
 
 test('theme editor exposes separate palettes, thresholds and contrast warnings', () => {
@@ -84,6 +109,7 @@ test('editing either colour column updates only that palette and selects its sli
       if (specifier === 'react') return { useState: value => [value, value === 'light' ? next => { mode = next } : () => {}], useEffect: () => {} }
       if (specifier.endsWith('.css')) return {}
       if (specifier.endsWith('/useThemeSettings')) return theme.exports
+      if (specifier.endsWith('/HouseEditor')) return { __esModule: true, default: () => null }
       if (specifier.endsWith('/GridIcon')) return { __esModule: true, default: () => React.createElement('svg') }
       return require(specifier)
     }
@@ -110,6 +136,7 @@ test('the two SOC handles cannot cross and keep whole-percent ranges', () => {
       if (specifier === 'react') return { useState: value => [value, () => {}], useEffect: () => {} }
       if (specifier.endsWith('.css')) return {}
       if (specifier.endsWith('/useThemeSettings')) return theme.exports
+      if (specifier.endsWith('/HouseEditor')) return { __esModule: true, default: () => null }
       if (specifier.endsWith('/GridIcon')) return { __esModule: true, default: () => React.createElement('svg') }
       return require(specifier)
     }
@@ -135,6 +162,7 @@ test('the SOC slider previews the palette being edited, independent of the page 
       if (specifier === 'react') return { useState: value => [value === 'light' ? 'dark' : value, () => {}], useEffect: () => {} }
       if (specifier.endsWith('.css')) return {}
       if (specifier.endsWith('/useThemeSettings')) return theme.exports
+      if (specifier.endsWith('/HouseEditor')) return { __esModule: true, default: () => null }
       if (specifier.endsWith('/GridIcon')) return { __esModule: true, default: () => React.createElement('svg') }
       return require(specifier)
     }
