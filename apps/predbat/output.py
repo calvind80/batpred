@@ -22,6 +22,7 @@ from html import escape as escape_html
 from datetime import datetime, timedelta, timezone
 from predbat import THIS_VERSION_DISPLAY
 from const import (
+    FORCE_HOLD_LEAD_MINUTES,
     TIME_FORMAT,
     PREDICT_STEP,
     RUN_EVERY,
@@ -337,12 +338,15 @@ class Output:
                 postfix = "_" + str(car_n)
             cancelled_windows = self.car_cancelled_for_export.get(car_n, [])
             cancelled_for_export = []
+            cancelled_slots = []
             live_slots = []
             for window in self.car_charging_slots[car_n]:
                 if (window["start"], window["end"]) in cancelled_windows:
                     cancelled_for_export.append({"start": self.time_abs_str(window.get("start_orig", window["start"])), "end": self.time_abs_str(window["end"])})
+                    cancelled_slots.append(window)
                 else:
                     live_slots.append(window)
+            self.publish_car_cancelled(postfix, cancelled_slots, cancelled_for_export)
             if not live_slots:
                 self.dashboard_item(
                     "binary_sensor." + self.prefix + "_car_charging_slot" + postfix,
@@ -433,6 +437,36 @@ class Output:
                         "icon": "mdi:home-lightning-bolt-outline",
                     },
                 )
+
+    def publish_car_cancelled(self, postfix, cancelled_slots, cancelled_for_export):
+        """
+        Publish binary_sensor.<prefix>_car_charging_cancelled<postfix>: on from FORCE_HOLD_LEAD_MINUTES before one of the
+        car's slots the plan cancels for an export to its end - when Predbat's own holds start - for a user's own
+        automation to hold a charger Predbat does not control off.
+
+        cancelled_slots are the car's cancelled slots in time order, and cancelled_for_export their published windows.
+        next_start and next_end are the cancelled slot under way, or else the next one.
+        """
+        state = False
+        next_slot = None
+        for window in cancelled_slots:
+            if window["end"] <= self.minutes_now:
+                continue
+            if window["start"] - FORCE_HOLD_LEAD_MINUTES <= self.minutes_now:
+                state = True
+            if next_slot is None:
+                next_slot = window
+        self.dashboard_item(
+            "binary_sensor." + self.prefix + "_car_charging_cancelled" + postfix,
+            state="on" if state else "off",
+            attributes={
+                "cancelled_for_export": cancelled_for_export,
+                "next_start": self.time_abs_str(next_slot.get("start_orig", next_slot["start"])) if next_slot else None,
+                "next_end": self.time_abs_str(next_slot["end"]) if next_slot else None,
+                "friendly_name": "Predbat car charging cancelled" + postfix,
+                "icon": "mdi:car-off",
+            },
+        )
 
     def publish_rates_export(self):
         """
@@ -1279,6 +1313,8 @@ class Output:
                 sentence += "- You will reach a minimum of {}% battery in {}.\n".format(soc_min_percent, self.duration_string(soc_min_minute - self.minutes_now))
 
         sentence += self.car_charging_now_sentence()
+
+        sentence += self.get_additional_load_text()
 
         charge_window_n_next = self.get_next_charge_window(self.minutes_now)
         export_window_n_next = self.get_next_export_window(self.minutes_now)
@@ -3125,7 +3161,8 @@ class Output:
             if "hold for car" in status_text:
                 status_icon = "mdi:car"
             elif status_text.startswith("demand"):
-                status_icon = "mdi:house"
+                # "house" is only an alias of the MDI icon "home"; Home Assistant does not resolve aliases, so it would draw nothing (#6606)
+                status_icon = "mdi:home"
             elif status_text.startswith("charg"):
                 status_icon = "mdi:battery-charging"
             elif status_text.startswith("export"):
@@ -3260,6 +3297,8 @@ class Output:
         load_predict_day_stamp = {}
         load_actual_stamp = {}
         load_predict_data = {}
+        additional_predict_data = {}
+        additional_total_now = 0.0
         total_forecast_value_pred = 0
         total_forecast_value_pred_now = 0
 
@@ -3315,6 +3354,17 @@ class Output:
             scaling_dynamic_day = self.load_scaling_dynamic.get(minute, 1.0) if self.load_scaling_dynamic else 1.0
             load_value_pred_day = (load_value_pred + manual_adjust_day) * self.load_scaling * scaling_dynamic_day
 
+            # Named loads (house_load_additional_forecast) go on top unscaled, as add_additional_load_to_step_data()
+            # adds them to the plan after load_scaling and the in-day adjustment. They count towards the predicted
+            # and adjusted totals; the divergence ratio below takes those that have run out of the actual load, so it
+            # compares like with like against the raw model.
+            additional_value_pred = 0.0
+            if self.house_load_additional_forecast_adjust:
+                for offset in range(step):
+                    additional_value_pred += self.house_load_additional_forecast_adjust.get(minute + offset, 0.0) / float(self.plan_interval_minutes)
+            load_value_pred_day += additional_value_pred
+            additional_predict_data[minute] = additional_value_pred
+
             # For FUTURE minutes only, apply load_scaling, load_scaling_dynamic, and
             # manual_load_adjust so the published today_remaining attribute matches
             # step_data_history() (fetch.py), which the plan itself uses to build
@@ -3360,6 +3410,7 @@ class Output:
                 car_total_actual += car_value_actual
                 actual_total_today += load_value_today
                 total_forecast_value_pred_now += forecast_value_pred
+                additional_total_now += additional_value_pred
             else:
                 actual_total_today += load_value_pred
 
@@ -3408,9 +3459,12 @@ class Output:
 
         difference = 1.0
         # Three hours of today's data, counted in real minutes since the day began (GH#5760)
-        if minutes_now - day_start_minute >= 180 and actual_total_now >= 1.0 and actual_total_today > 0.0:
+        # Named loads that have run are in the actual load but not in the model it is compared with, so they are
+        # taken out first: otherwise each one would scale up the rest of the day's forecast as well as being added to it
+        actual_total_model = actual_total_today - additional_total_now
+        if minutes_now - day_start_minute >= 180 and actual_total_now >= 1.0 and actual_total_model > 0.0:
             # Make a ratio only if we have enough data to consider the outcome
-            difference = 1.0 + ((actual_total_today - load_total_pred) / actual_total_today)
+            difference = 1.0 + ((actual_total_model - load_total_pred) / actual_total_model)
 
         # Calculate blending weight for yesterday vs today adjustment: 100% yesterday for the first 3 hours,
         # then a linear blend across the day. Shared with step_data_history(), which carries the adjustment
@@ -3448,7 +3502,7 @@ class Output:
         load_adjusted = actual_total_now
         for minute in range(0, 24 * 60, step):
             if minute >= minutes_now:
-                load = load_predict_data[minute] * difference_cap
+                load = load_predict_data[minute] * difference_cap + additional_predict_data.get(minute, 0.0)
                 load_adjusted += load
                 minute_timestamp = self.midnight_utc + timedelta(seconds=60 * minute)
                 stamp = minute_timestamp.strftime(TIME_FORMAT)

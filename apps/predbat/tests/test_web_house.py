@@ -36,6 +36,7 @@ class Request:
 
 def png_image():
     """Create a structurally valid transparent one-pixel PNG."""
+
     def chunk(kind, data):
         """Encode a PNG chunk with its checksum."""
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
@@ -61,11 +62,13 @@ async def check_house_api(root):
     webp = b"RIFF" + struct.pack("<I", 18) + b"WEBP" + b"VP8L" + struct.pack("<I", 5) + b"12345\x00"
     assert image_type(webp) == "image/webp" and image_type(webp[:-1]) is None
     original_write = api.atomic_write
+
     def fail_manifest(path, content):
         """Simulate an interrupted manifest write."""
         if path == api.manifest:
             raise OSError("write failed")
         original_write(path, content)
+
     api.atomic_write = fail_manifest
     try:
         await api.put_image(Request(body=image))
@@ -108,7 +111,42 @@ async def check_house_api(root):
     assert not list((Path(root) / "customisation" / "house").glob("*.png"))
 
 
-def run_web_house_tests():
-    """Run the custom house tests from the standard test suite."""
+async def check_house_storage_corruption(root):
+    """Corrupt the stored manifest in turn; load() must refuse each corruption with a 5xx."""
+    api = WebHouse(SimpleNamespace(config_root=root))
+    directory = Path(root) / "customisation" / "house"
+    directory.mkdir(parents=True, exist_ok=True)
+    api.manifest.write_text("{not json")
+    try:
+        await api.load()
+        assert False, "an unparseable manifest must be reported"
+    except web.HTTPServiceUnavailable:
+        pass
+    api.manifest.write_text(json.dumps({"images": [], "positions": None}))
+    try:
+        await api.load()
+        assert False, "a non-dict image inventory must be reported as invalid"
+    except web.HTTPInternalServerError:
+        pass
+    api.manifest.write_text(json.dumps({"images": {"day-house": "not-a-slot.png"}, "positions": None}))
+    try:
+        await api.load()
+        assert False, "a filename outside the variant slots must be reported as invalid"
+    except web.HTTPInternalServerError:
+        pass
+
+
+def run_web_house_tests(my_predbat=None):
+    """Run the custom house tests from the standard test suite. Returns True on failure, False on success."""
     with tempfile.TemporaryDirectory() as root:
-        asyncio.run(check_house_api(root))
+        try:
+            asyncio.run(check_house_api(root))
+            asyncio.run(check_house_storage_corruption(root))
+            print("PASS: custom house storage")
+            return False
+        except Exception:
+            import traceback
+
+            traceback.print_exc()
+            print("FAIL: custom house storage")
+            return True

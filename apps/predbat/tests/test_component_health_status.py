@@ -114,20 +114,6 @@ def test_record_status_state_clamped(my_predbat):
                 failed = 1
         finally:
             my_predbat.components = saved_components
-
-        expected_icons = [
-            ("Demand", "", "mdi:house"),
-            ("Charging", "", "mdi:battery-charging"),
-            ("Exporting", "", "mdi:transmission-tower-export"),
-            ("Demand", ", Hold for car", "mdi:car"),
-            ("Idle", "", "mdi:information"),
-        ]
-        for message, extra, expected_icon in expected_icons:
-            my_predbat.record_status(message, extra=extra)
-            icon = my_predbat.dashboard_values.get(my_predbat.prefix + ".status", {}).get("attributes", {}).get("icon")
-            if icon != expected_icon:
-                print("ERROR: Status {}{} used icon {}, expected {}".format(message, extra, icon, expected_icon))
-                failed = 1
     finally:
         my_predbat.current_status = ""
         my_predbat.status_state = None
@@ -554,6 +540,69 @@ def test_record_status_run_state(my_predbat):
                 my_predbat.dashboard_values.pop(entity, None)
             else:
                 my_predbat.dashboard_values[entity] = saved_values[entity]
+
+    return failed
+
+
+def test_record_status_icon(my_predbat):
+    """
+    Verify the icon the status sensor publishes for each run state is a canonical Material Design
+    Icons name. Home Assistant follows MDI's deprecated-icon renames but not its aliases, so an alias
+    such as "mdi:house" (an alias of "mdi:home") renders as a blank icon on dashboard cards (#6606).
+    """
+    print("*** Running test: the status sensor publishes a canonical icon for each state")
+    failed = 0
+    status_entity = my_predbat.prefix + ".status"
+    saved_item = my_predbat.ha_interface.dummy_items.get(status_entity)
+    saved_value = my_predbat.dashboard_values.get(status_entity)
+    saved = (
+        my_predbat.current_status,
+        my_predbat.status_state,
+        my_predbat.status_detail,
+        my_predbat.had_errors,
+        my_predbat.previous_status,
+    )
+    original_call_notify = my_predbat.call_notify
+    expected_icons = [
+        ("Demand", "mdi:home"),
+        ("Demand, Hold for car", "mdi:car"),
+        ("Charging", "mdi:battery-charging"),
+        ("Exporting", "mdi:transmission-tower-export"),
+        ("Freeze exporting", "mdi:information"),
+        ("Idle", "mdi:information"),
+    ]
+
+    try:
+        my_predbat.call_notify = lambda message: None
+        for message, expected_icon in expected_icons:
+            my_predbat.status_state = None
+            my_predbat.status_detail = ""
+            my_predbat.had_errors = False
+            my_predbat.record_status(message)
+            icon = my_predbat.dashboard_values[status_entity]["attributes"].get("icon")
+            if icon != expected_icon:
+                print("ERROR: status {!r} should publish icon {!r}, got {!r}".format(message, expected_icon, icon))
+                failed = 1
+
+        if not failed:
+            print("OK: every status state publishes a canonical icon")
+    finally:
+        (
+            my_predbat.current_status,
+            my_predbat.status_state,
+            my_predbat.status_detail,
+            my_predbat.had_errors,
+            my_predbat.previous_status,
+        ) = saved
+        my_predbat.call_notify = original_call_notify
+        if saved_item is None:
+            my_predbat.ha_interface.dummy_items.pop(status_entity, None)
+        else:
+            my_predbat.ha_interface.dummy_items[status_entity] = saved_item
+        if saved_value is None:
+            my_predbat.dashboard_values.pop(status_entity, None)
+        else:
+            my_predbat.dashboard_values[status_entity] = saved_value
 
     return failed
 

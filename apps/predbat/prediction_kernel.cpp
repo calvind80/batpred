@@ -93,8 +93,7 @@
 // Parity 21 to 23 (main): the battery rate grids - each step's charge and discharge rate from a rate grid curve row.
 // Parity 24: the car cancel branch's parity 22 merged with main's parity 23.
 // Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-// Parity 26: merge the Powerwall hold with local SoC boundary fixes; rebuild the binaries.
-#define PK_PARITY_REVISION 26
+#define PK_PARITY_REVISION 25
 #define PK_MAX_CARS 8
 #define PK_CANCEL_MAX_SLOTS 64 // Must equal car_cancel.py CAR_CANCEL_MAX_SLOTS (it sizes PkContext's cancel arrays), so a change to either needs an ABI bump - the cancelled set is a 64-bit mask
 #define PK_RUN_EVERY 5 // const.py RUN_EVERY
@@ -177,13 +176,10 @@ inline double round4_fast(double value)
 // Mirror of utils.py calc_percent_limit() for a scalar value
 int32_t calc_percent_limit(double charge_limit, double soc_max)
 {
-    if (!std::isfinite(charge_limit) || !std::isfinite(soc_max) || soc_max <= 0 || charge_limit <= 0) {
+    if (soc_max <= 0) {
         return 0;
     }
-    if (charge_limit >= soc_max) {
-        return 100;
-    }
-    return static_cast<int32_t>((charge_limit / soc_max * 100.0) + 0.5);
+    return std::min(static_cast<int32_t>((charge_limit / soc_max * 100.0) + 0.5), 100);
 }
 
 // The SoC percent that Python's round(soc, 1) -> calc_percent_limit() pair produces.
@@ -335,7 +331,7 @@ struct PkContext {
     const uint64_t *cancel_need_mask;         // per step: the cancellable dispatches covering it (rounded out to half hours)
     const int32_t *cancel_trusted;            // per step: 1 when a dispatch that cannot be cancelled covers it
     const double *cancel_revert_rate;         // per step: the rate a cancelled dispatch reverts to, or negative when it cannot
-    double cancel_penalty_rate;               // what each cancelled kWh costs to buy back (rate_max_base times the margin)
+    double cancel_penalty_rate;               // what each cancelled kWh costs to buy back (car_cancel.py CarCancelTable.penalty_rate)
     double cancel_floor_kw[PK_CANCEL_MAX_SLOTS]; // slot j's car charge rate: a cancelled step is charged on at least this
 
     double soc_kw;
@@ -616,7 +612,7 @@ inline double get_total_inverted(double battery_draw, double pv_dc, double pv_ac
 // rate_curve_ceiling().
 inline double rate_curve_pct(int32_t soc_percent, double rate_setting, double rate_max, const double *curve_row, double rate_min)
 {
-    soc_percent = std::max(std::min(std::clamp(soc_percent, 0, 100), int32_t(100)), int32_t(0));
+    soc_percent = std::max(std::min(soc_percent, int32_t(100)), int32_t(0));
     const double rated = curve_row[101];
     const double max_rate = (rate_max <= rated || rated <= 0.0) ? std::min(rate_max, curve_row[soc_percent]) : std::min(curve_row[soc_percent] * (rate_max / rated), curve_row[102]);
     return std::max(std::min(rate_setting, max_rate), rate_min);

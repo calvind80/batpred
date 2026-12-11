@@ -22,7 +22,6 @@ rejected at load time rather than producing divergent results.
 
 import array
 import ctypes
-import math
 import struct
 import os
 import platform
@@ -41,8 +40,7 @@ KERNEL_ABI_VERSION = 15
 # Parity 22 (car cancel branch): an export over a cancellable car slot cancels it - car load off, buy-back penalty, dispatch rate reverted -
 # merged with main's parity 20. Parity 23 (main): the battery rate grids. Parity 24: both.
 # Parity 25: a Powerwall hold in the 81-96% band charges its grid top-up losses to metric_keep (#6423).
-# Parity 26: merge the Powerwall hold with local SoC boundary fixes; rebuild the binaries.
-KERNEL_PARITY_REVISION = 26
+KERNEL_PARITY_REVISION = 25
 
 # Maximum number of cars supported by the kernel (PK_MAX_CARS in prediction_kernel.cpp)
 KERNEL_MAX_CARS = PREDBAT_MAX_CARS
@@ -796,8 +794,9 @@ def create_kernel_context(pred, static_cache=None):
     the context could not be built; 0 means the Python engine will be used.
 
     static_cache is an opt-in dict for a caller building several contexts that differ ONLY in their
-    load forecast - calculate_marginal_costs builds 28 such contexts, one per matrix cell. Passing
-    the same dict to each build computes the load-independent arrays once instead of 28 times, which
+    load forecast - calculate_marginal_costs builds one such context per matrix cell (28 by default,
+    more with a longer marginal_forecast_hours). Passing the same dict to each build computes the
+    load-independent arrays once instead of once per cell, which
     is nearly all of the work here. The contract is the caller's to keep: anything else that differs
     between contexts sharing a cache - rates, PV, temperature, carbon, car slots - would be silently
     taken from the first build. Callers with nothing to share pass nothing and get a full build.
@@ -807,8 +806,6 @@ def create_kernel_context(pred, static_cache=None):
         return 0
 
     try:
-        if not math.isfinite(pred.soc_kw) or not math.isfinite(pred.soc_max) or pred.soc_max <= 0 or not 0 <= pred.soc_kw <= pred.soc_max:
-            return 0
         forecast_minutes = pred.forecast_minutes
         minutes_now = pred.minutes_now
         num_cars = pred.num_cars

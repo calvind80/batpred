@@ -29,4 +29,3 @@ test('defaults cover all supported scenes and stay within the image', () => {
     assert.ok(point.x >= 0 && point.x <= 1500 && point.y >= 0 && point.y <= 1200)
   }
 })
-

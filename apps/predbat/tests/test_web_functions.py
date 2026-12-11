@@ -61,10 +61,11 @@ def run_web_functions_tests(my_predbat):
             ("/apps", web.html_apps),
             ("/ui/plan", web.html_modern_ui),
             ("/ui/apps", web.html_modern_ui),
-            ("/annual", web.annual_page.html_annual),
-            ("/chat", web.chat_page.html_chat),
+            ("/ui/kraken_key", web.html_modern_ui),
         ):
             assert routes[("GET", path)] == handler, path
+        assert routes[("GET", "/annual")].__name__ == "html_annual"
+        assert routes[("GET", "/chat")].__name__ == "html_chat"
         assert routes[("POST", "/apps")] == web.html_apps_post
         assert not any(path.startswith("/legacy_") for _, path in routes)
     finally:

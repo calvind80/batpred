@@ -111,6 +111,7 @@ from const import (
 CURVE_EVIDENCE_DAYS = 90  # Curves page: evidence segments up to this old are drawn on the grids
 CURVE_TEMPERATURE_MARGIN = 5  # Curves page: the grids are drawn this many degrees either side of the evidence
 PLOTLY_GL3D_URL = "https://cdn.jsdelivr.net/npm/plotly.js-gl3d-dist-min@2.35.2/plotly-gl3d.min.js"  # loaded on the Curves page only
+PREDHEAT_CHARTS = ("PredHeat", "PredHeatCost", "PredHeatCalibration")  # Charts menu pages drawn from PredHeat's own entities, listed only while PredHeat is on
 from predbat import THIS_VERSION_DISPLAY
 from component_base import ComponentBase
 from config import APPS_SCHEMA, CONFIG_ITEMS
@@ -122,7 +123,7 @@ from web_metrics_dashboard import get_metrics_dashboard_css, get_metrics_dashboa
 from predbat_metrics import metrics_handler, metrics_json_handler, metrics, PROMETHEUS_AVAILABLE
 from web_theme import WebTheme
 from web_house import WebHouse
-from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS, MARGINAL_TIME_OFFSETS
+from marginal import MARGINAL_EXTRA_KWH_LEVEL_NAMES, MARGINAL_EXTRA_KWH_LEVELS
 
 
 def YAML(*args, **kwargs):  # noqa: N802 - keeps the ruamel class name so every call site reads as before
@@ -208,6 +209,20 @@ def make_chat_page(web_interface):
 DEBUG_HISTORY_DOWNLOAD_MAX = 16
 
 
+# Content type of every file extension html_modern_ui_asset() serves. Its filename pattern is built from
+# this map, so an extension cannot be served without a type
+UI_ASSET_CONTENT_TYPES = {
+    ".html": "text/html",
+    ".js": "text/javascript",
+    ".css": "text/css",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".woff2": "font/woff2",
+}
+UI_ASSET_FILENAME_PATTERN = re.compile(r"predbat_ui(?:_[A-Za-z0-9_.-]+)?\.(?:" + "|".join(re.escape(extension[1:]) for extension in UI_ASSET_CONTENT_TYPES) + ")")
+
+
 class UIFileResponse(web.FileResponse):
     """Keep compressed UI files safe for persistent ingress connections."""
 
@@ -227,6 +242,21 @@ def _optional_float(value):
     return result if result == result and abs(result) != float("inf") else None
 
 
+def _apps_schema_case_insensitive(word):
+    """Spell a word as a case-insensitive JSON Schema regex, which has no flags."""
+    return "".join("[{}{}]".format(char.lower(), char.upper()) if char.isalpha() else char for char in word)
+
+
+# A boolean setting read through get_arg() with a boolean default also takes text, which get_arg_bool()
+# converts ("on", "true", "yes", "enable(d)", "connected" are on, any other text is off), and an entity id,
+# which get_arg() resolves first. Accept those words and their opposites; other text is most likely a typo.
+APPS_SCHEMA_BOOLEAN_TEXT = "^(?:{}|[a-z_]+\\.[a-z0-9_{{}}]+)$".format("|".join(_apps_schema_case_insensitive(word) for word in ["on", "off", "true", "false", "yes", "no", "enable", "enabled", "disable", "disabled", "connected", "disconnected"]))
+
+# A CONFIG_ITEMS switch set in apps.yaml becomes the item's default, which the config loader reads as on only
+# for "on", "true" or "enable" and as off for any other text: so accept those and their opposites alone.
+APPS_SCHEMA_SWITCH_TEXT = "^(?:{})$".format("|".join(_apps_schema_case_insensitive(word) for word in ["on", "off", "true", "false", "enable", "disable"]))
+
+
 def _apps_schema_value(spec):
     """Convert one Predbat validation spec to JSON Schema."""
     scalar_types = {
@@ -234,13 +264,13 @@ def _apps_schema_value(spec):
         "integer": {"type": "integer"},
         "float": {"type": "number"},
         "string": {"type": "string"},
-        "boolean": {"type": "boolean"},
+        "boolean": {"type": ["boolean", "string"], "pattern": APPS_SCHEMA_BOOLEAN_TEXT},
         "dict": {"type": "object"},
         "sensor": {"type": ["string", "array"], "x-ha-entity": True, "items": {"type": ["string", "number", "boolean"], "x-ha-entity": True}},
         "integer_list": {"type": ["integer", "array"], "items": {"type": "integer"}},
         "float_list": {"type": ["number", "array"], "items": {"type": "number"}},
         "string_list": {"type": ["string", "array"], "items": {"type": "string"}},
-        "boolean_list": {"type": ["boolean", "array"], "items": {"type": "boolean"}},
+        "boolean_list": {"type": ["boolean", "string", "array"], "pattern": APPS_SCHEMA_BOOLEAN_TEXT, "items": {"type": ["boolean", "string"], "pattern": APPS_SCHEMA_BOOLEAN_TEXT}},
         "dict_list": {"type": ["object", "array"], "items": {"type": "object"}},
         "sensor_list": {"type": ["string", "number", "boolean", "array"], "x-ha-entity": True, "items": {"type": ["string", "number", "boolean"], "x-ha-entity": True}},
         "int_float_dict": {"type": "object", "additionalProperties": {"type": "number"}},
@@ -250,7 +280,7 @@ def _apps_schema_value(spec):
         for choice in choices:
             if "items" not in choice:
                 choice["items"] = copy.deepcopy(choice)
-                choice["type"] = [choice["type"], "array"]
+                choice["type"] = (choice["type"] if isinstance(choice["type"], list) else [choice["type"]]) + ["array"]
     if spec.get("or_auto"):
         choices.append({"const": "auto"})
     schema = choices[0] if len(choices) == 1 else {"anyOf": choices}
@@ -261,261 +291,6 @@ def _apps_schema_value(spec):
     if "max" in spec:
         schema["maximum"] = spec["max"]
     return schema
-
-
-APPS_SCHEMA_DESCRIPTIONS = {
-    "currency_symbols": "Currency symbols used throughout Predbat. Supply the major-unit symbol first and the minor-unit symbol second, for example ['£', 'p'] or ['$', 'c'].",
-    "db_enable": "Enables Predbat's local history database for longer-term statistics and charts.",
-    "db_days": "Number of days of Predbat history retained in the local database before older records are removed.",
-    "db_mirror_ha": "Copies relevant Home Assistant history into Predbat's local database so charts can use one consistent data source.",
-    "db_primary": "Uses Predbat's local database as the primary history source instead of Home Assistant where matching data is available.",
-    "threads": "Number of worker threads used to optimise the plan. Use 'auto' to match the host, 0 to disable parallel workers, or a fixed number to limit CPU use.",
-    "prediction_kernel_enable": "Uses Predbat's compiled prediction kernel for faster plan simulation. Disable only when diagnosing compatibility or calculation issues.",
-    "log_count": "Number of log files to retain, including the current predbat.log. Older rotated logs are deleted after this limit.",
-    "ha_url": "Base URL of the Home Assistant instance used when Predbat runs outside the add-on environment.",
-    "ha_key": "Home Assistant long-lived access token used to read entities and call services when Predbat connects remotely.",
-    "load_filter_threshold": "Maximum number of consecutive minutes with zero household load that Predbat fills from surrounding history. Set 1440 to disable gap filling.",
-    "web_bind": "Network address used by the built-in web server; defaults to all interfaces (0.0.0.0).",
-    "web_port": "TCP port used by Predbat's built-in web server and modern dashboard.",
-    "chat": "Chat assistant configuration, including named providers, API endpoints, credentials, model selection and request timeout.",
-    "load_today": "One or more cumulative Home Assistant energy sensors reporting household consumption today in kWh. Multiple sensors are added together.",
-    "import_today": "One or more cumulative Home Assistant energy sensors reporting grid import today in kWh. Multiple sensors are added together.",
-    "export_today": "One or more cumulative Home Assistant energy sensors reporting grid export today in kWh. Multiple sensors are added together.",
-    "pv_today": "One or more cumulative Home Assistant energy sensors reporting solar generation today in kWh. Include every separate PV source that should be totalled.",
-    "load_forecast_only": "Uses the configured load_forecast data as the complete demand forecast instead of adding it to Predbat's historical household-load model.",
-    "load_forecast": "External forecast entities added to predicted household demand, such as a heat-pump forecast. Each source must expose timestamped incremental energy data.",
-    "ge_cloud_data": "Uses GivEnergy Cloud daily energy data instead of the configured load_today, import_today and export_today entities.",
-    "ge_cloud_serial": "GivEnergy inverter serial number used when requesting data from GivEnergy Cloud.",
-    "ge_cloud_key": "API credential used to authenticate requests to GivEnergy Cloud.",
-    "ge_cloud_direct": "Uses Predbat's direct GivEnergy Cloud integration for live inverter data and control.",
-    "ge_cloud_automatic": "Allows the GivEnergy Cloud integration to discover the inverter and populate its matching Predbat settings automatically.",
-    "ge_cloud_load_today_ignore": "Ignores GivEnergy Cloud's load-today total when automatic cloud configuration is active.",
-    "ge_cloud_automatic_evc": "Allows GivEnergy Cloud discovery to configure a connected GivEnergy EV charger automatically.",
-    "ge_cloud_evc_control": "Allows Predbat to send supported charging commands to the discovered GivEnergy EV charger.",
-    "ge_cloud_automatic_shared_ct": "Treats discovered GivEnergy inverters as sharing one grid current transformer when configuring power and energy sources.",
-    "ge_cloud_automatic_split_ct": "Treats discovered GivEnergy inverters as having separate grid current transformers and combines their readings.",
-    "ge_cloud_automatic_split_pv": "Combines separate PV readings discovered across multiple GivEnergy inverters.",
-    "num_inverters": "Number of battery inverters Predbat should model and control. Inverter-specific lists normally require one entry per inverter.",
-    "validate_config_retries": "Number of times Predbat retries unavailable Home Assistant entities while validating apps.yaml during startup.",
-    "validate_config_retry_minutes": "Minutes between startup configuration-validation retries when required entities are unavailable.",
-    "givtcp_rest": "GivTCP REST base URL for each inverter. Direct REST control is faster and more reliable than writing Home Assistant entities.",
-    "givtcp_automatic": "Allows Predbat to discover GivTCP REST entities and populate inverter settings automatically. Disable to keep all mappings under manual control.",
-    "charge_rate": "Writable Home Assistant number entity for each inverter's battery charge-rate limit.",
-    "discharge_rate": "Writable Home Assistant number entity for each inverter's battery discharge-rate limit.",
-    "battery_power": "Live battery power sensor for each inverter. Predbat uses its sign and magnitude to determine charging or discharging power.",
-    "pv_power": "Live solar generation power sensor for each inverter or PV source, normally reported in watts.",
-    "load_power": "Live household demand power sensor for each inverter or meter, normally reported in watts.",
-    "soc_kw": "Home Assistant sensor reporting usable energy currently stored in each battery, normally in kWh.",
-    "soc_max": "Home Assistant sensor reporting the usable full capacity of each battery in kWh.",
-    "reserve": "Writable reserve or minimum state-of-charge entity for each inverter.",
-    "inverter_mode": "Writable operating-mode selector for each inverter, used to switch between normal, charge and export behaviour.",
-    "inverter_time": "Entity reporting each inverter's internal clock, used to detect clock drift before programming timed slots.",
-    "inverter_type": "Predbat inverter-definition name for each inverter when it cannot be detected automatically.",
-    "charge_start_time": "Writable entity containing the programmed battery charge-window start time for each inverter.",
-    "charge_end_time": "Writable entity containing the programmed battery charge-window end time for each inverter.",
-    "charge_limit": "Writable target state-of-charge entity for each inverter's scheduled charge window.",
-    "scheduled_charge_enable": "Writable switch that enables or disables scheduled battery charging on each inverter.",
-    "scheduled_discharge_enable": "Writable switch that enables or disables scheduled battery discharge on each inverter.",
-    "discharge_start_time": "Writable entity containing the programmed forced-discharge start time for each inverter.",
-    "discharge_end_time": "Writable entity containing the programmed forced-discharge end time for each inverter.",
-    "battery_temperature": "Battery temperature sensor for each inverter, used when applying temperature-dependent charge limits.",
-    "battery_calibration": "Optional calibration-status entity for each inverter. Predbat pauses control while a battery calibration cycle is active.",
-    "pause_mode": "Optional writable inverter mode used to pause battery charge, discharge or both.",
-    "pause_start_time": "Optional writable start time for an inverter pause window.",
-    "pause_end_time": "Optional writable end time for an inverter pause window.",
-    "inverter_limit": "Maximum combined AC power of each inverter in watts, used to cap modelled import, generation and discharge.",
-    "inverter_can_charge_during_export": "Allows an inverter to charge one battery while another inverter is deliberately exporting.",
-    "inverter_freeze_export_discharge_rate": "Discharge rate used when implementing a freeze-export action on inverters that require a small forced-discharge setting.",
-    "pv_ac_limit": "Maximum AC output from connected PV in watts. Predbat uses it to cap modelled solar generation after inverter conversion.",
-    "inverter_limit_charge": "Maximum AC battery charging power for each inverter in watts.",
-    "inverter_limit_charge_dc": "Maximum DC battery charging power for each inverter in watts.",
-    "inverter_limit_discharge": "Maximum battery discharge power for each inverter in watts.",
-    "inverter_limit_export": "Maximum inverter export power for each inverter in watts.",
-    "battery_rate_max": "Maximum normal battery charge and discharge rate for each inverter, used by the optimiser when modelling slots.",
-    "export_limit": "Site or inverter export limit in watts. Predbat prevents the plan from modelling export above this value.",
-    "inverter_battery_rate_min": "Minimum practical battery charge or discharge rate in watts; lower planned rates are treated as ineffective.",
-    "inverter_reserve_max": "Highest reserve percentage Predbat may program while protecting a planned battery minimum.",
-    "battery_charge_power_curve": "Optional state-of-charge to power multiplier curve used to model battery charging slowdown. Use 'auto' to learn it from history.",
-    "battery_discharge_power_curve": "Optional state-of-charge to power multiplier curve used to model battery discharge limits. Use 'auto' to learn it from history.",
-    "battery_charge_power_curve_default": "Fallback state-of-charge to charge-power curve used when an automatic curve has insufficient data.",
-    "battery_discharge_power_curve_default": "Fallback state-of-charge to discharge-power curve used when an automatic curve has insufficient data.",
-    "clock_skew": "Manual inverter clock correction in minutes, applied when interpreting or programming inverter time windows.",
-    "predbat_repository": "Git repository used by Predbat's updater. Change this only to test a fork or development branch.",
-    "solcast_api_key": "Solcast API key used to download site-level solar forecasts directly.",
-    "solcast_host": "Solcast API base URL. Leave at the documented default unless using a compatible proxy or alternative endpoint.",
-    "solcast_poll_hours": "Minimum hours between direct Solcast forecast downloads, used to stay within API request limits.",
-    "solcast_sites": "Solcast rooftop site resource IDs to download and combine into the PV forecast.",
-    "pv_forecast_today": "Home Assistant energy entity containing today's total forecast solar generation in kWh, used by Overview and forecast comparison views.",
-    "pv_array_kwp": "Installed DC solar-array capacity in kWp, used to stop uncertainty modelling from exceeding the physical panel capacity.",
-    "pv_forecast_tomorrow": "Home Assistant energy entity containing tomorrow's total forecast solar generation in kWh.",
-    "pv_forecast_d3": "Home Assistant energy entity containing the solar forecast total for the third forecast day in kWh.",
-    "pv_forecast_d4": "Home Assistant energy entity containing the solar forecast total for the fourth forecast day in kWh.",
-    "car_charging_power": "Live EV-charger power entity or list of entities, used to show charging power and separate EV demand from household load.",
-    "num_cars": "Number of EVs or chargers Predbat should model. Car-specific lists normally require one entry per car.",
-    "car_charging_planned": "Entity for each car indicating whether a charging session is planned by its external charger or tariff integration.",
-    "car_charging_planned_response": "State values from car_charging_planned that Predbat should interpret as a planned charging session.",
-    "car_charging_now": "Entity for each car indicating whether it is currently charging.",
-    "car_charging_now_response": "State values from car_charging_now that Predbat should interpret as actively charging.",
-    "car_charging_battery_size": "Usable battery capacity for each EV in kWh, supplied as a value or Home Assistant sensor.",
-    "car_charging_limit": "Desired EV charge limit for each car, normally a percentage reported by the vehicle or charger.",
-    "car_charging_exclusive": "For each car, prevents its planned charging slots from overlapping other modelled EV charging.",
-    "carbon_intensity": "Home Assistant entity reporting current or forecast grid carbon intensity, normally in gCO2/kWh.",
-    "carbon_postcode": "UK postcode region used to request local carbon-intensity forecasts when no entity is configured.",
-    "carbon_automatic": "Automatically obtains carbon-intensity data for carbon-aware plan calculations.",
-    "axle_pence_per_kwh": "Reward rate in pence per kWh used to value Axle Energy flexibility events in the plan.",
-    "octopus_intelligent_slot": "Entity for each car containing Intelligent Octopus dispatch slots or whether a smart-charge slot is active.",
-    "octopus_ready_time": "Entity for each car containing the time by which Intelligent Octopus should complete charging.",
-    "octopus_charge_limit": "Entity for each car containing the energy or state-of-charge target supplied by Intelligent Octopus.",
-    "octopus_slot_low_rate": "Treats all Intelligent Octopus dispatch slots as low-rate import periods in the battery plan.",
-    "octopus_slot_max": "Maximum number of Intelligent Octopus dispatch slots Predbat imports into one plan.",
-    "octopus_saving_session_octopoints_per_penny": "Conversion rate between Octopoints and pence used when valuing Saving Session rewards.",
-    "octopus_saving_session_min_octopoints_per_kwh": "Minimum offered Octopoints per kWh required before Predbat joins a Saving Session automatically.",
-    "octopus_saving_session_rate": "Fallback Saving Session reward rate used when the event does not provide one.",
-    "octopus_free_url": "Octopus API URL used to retrieve Free Electricity session events.",
-    "octopus_night_times": "Time ranges that should be treated as Octopus overnight periods for tariff and charging logic.",
-    "metric_octopus_import": "Home Assistant entity containing Octopus import cost or consumption data used for metric comparisons.",
-    "metric_octopus_export": "Home Assistant entity containing Octopus export income or energy data used for metric comparisons.",
-    "octopus_api_key": "Octopus Energy API key used to retrieve account tariffs, rates and supported smart-tariff data.",
-    "octopus_api_account": "Octopus Energy account number associated with the configured API key.",
-    "rates_import": "Manual import-tariff periods. Each item defines a rate and its start and end time.",
-    "rates_export": "Manual export-tariff periods. Each item defines a rate and its start and end time.",
-    "alerts": "Alert-feed configuration used to adjust planning for forecast grid events or other supported warnings.",
-    "rates_import_octopus_url": "Octopus product API URL used to retrieve future electricity import rates.",
-    "rates_export_octopus_url": "Octopus product API URL used to retrieve future electricity export rates.",
-    "rates_import_override": "Import-rate overrides applied to selected times after the normal tariff has been loaded.",
-    "rates_export_override": "Export-rate overrides applied to selected times after the normal tariff has been loaded.",
-    "days_previous": "Historical day offsets used to build the household-load forecast, for example [1, 2, 7] for yesterday, two days ago and last week.",
-    "days_previous_weight": "Relative weight for each entry in days_previous when averaging historical household demand.",
-    "days_previous_auto": "Lets Predbat choose suitable historical days automatically instead of using only the configured day offsets.",
-    "forecast_hours": "Number of future hours of tariff, load and solar data Predbat fetches for planning.",
-    "notify_devices": "Home Assistant mobile-app notification services or device identifiers that should receive Predbat notifications.",
-    "battery_scaling": "Per-inverter capacity scaling values used to reconcile reported battery energy with usable capacity.",
-    "battery_scaling_auto": "Automatically learns battery capacity scaling from charge and discharge history.",
-    "import_export_scaling": "Scale factor applied when reconciling measured import and export energy with Predbat's model.",
-    "export_triggers": "Optional price or time rules that trigger export behaviour outside the normal optimised windows.",
-    "iboost_energy_today": "Home Assistant energy entity reporting today's hot-water diverter or iBoost consumption in kWh.",
-    "metric_octopus_gas": "Home Assistant entity containing Octopus gas cost or consumption data used for metric comparisons.",
-    "rates_gas": "Manual gas-tariff periods used by hot-water and gas-versus-electricity cost calculations.",
-    "futurerate_url": "Nord Pool or compatible future-rate API URL used before the supplier publishes final tariff prices.",
-    "futurerate_adjust_import": "Adjusts predicted future import prices to match the shape and level of recently published real prices.",
-    "futurerate_adjust_export": "Adjusts predicted future export prices to match the shape and level of recently published real prices.",
-    "futurerate_adjust_auto": "Automatically enables future-rate adjustment when enough published tariff data is available.",
-    "futurerate_peak_start": "Start time of the daily peak window used when shaping predicted future rates.",
-    "futurerate_peak_end": "End time of the daily peak window used when shaping predicted future rates.",
-    "octopus_region": "Octopus tariff region letter used when constructing product rate URLs automatically.",
-    "compare_list": "Tariff scenarios evaluated by the Compare page. Each entry has an id, display name and optional import or export rate definitions.",
-    "watch_list": "Additional Home Assistant entities copied into Predbat debug data so their values can be inspected during troubleshooting.",
-    "charge_start_service": "Home Assistant service call or ordered calls used to start battery charging on a custom inverter integration.",
-    "charge_stop_service": "Home Assistant service call or ordered calls used to stop battery charging on a custom inverter integration.",
-    "discharge_start_service": "Home Assistant service call or ordered calls used to start forced battery discharge on a custom inverter integration.",
-    "discharge_stop_service": "Home Assistant service call or ordered calls used to stop forced battery discharge on a custom inverter integration.",
-    "charge_freeze_service": "Home Assistant service call or ordered calls used to hold battery state of charge by preventing discharge.",
-    "discharge_freeze_service": "Home Assistant service call or ordered calls used to prevent charging while allowing normal discharge.",
-    "device_id": "Home Assistant device identifier associated with custom inverter service calls.",
-    "predheat": "PredHeat configuration block used to model building temperature and forecast electrical heating demand.",
-    "forecast_solar": "Forecast.Solar array definitions, including panel orientation, tilt, location and installed capacity.",
-    "forecast_solar_max_age": "Maximum age in hours of cached Forecast.Solar data before Predbat considers it stale and downloads it again.",
-    "forecast_solar_open_meteo_backup": "Uses Open-Meteo solar forecasting when Forecast.Solar data is unavailable or stale.",
-    "forecast_solar_open_meteo_first": "Prefers Open-Meteo solar forecasting and uses Forecast.Solar as the fallback source.",
-    "open_meteo_forecast": "Open-Meteo PV array definitions, including panel orientation, tilt, location and installed capacity.",
-    "open_meteo_forecast_max_age": "Maximum age in hours of cached Open-Meteo forecast data before Predbat refreshes it.",
-    "enable_coarse_fine_levels": "Enables the two-stage coarse and fine optimiser search. This can improve plan quality while controlling calculation time.",
-    "load_power_fill_enable": "Uses live load power to fill gaps in recent household-load history before forecasting.",
-    "load_ml_enable": "Enables Predbat's machine-learning load forecast in addition to the normal weighted historical model.",
-    "gateway_device_id": "Stable Home Assistant device identifier used by Predbat Gateway discovery and entity registration.",
-    "gateway_mqtt_host": "MQTT broker hostname used by Predbat Gateway.",
-    "gateway_mqtt_port": "MQTT broker port used by Predbat Gateway.",
-    "gateway_mqtt_token": "Authentication token used by Predbat Gateway when connecting to its MQTT broker.",
-    "redact_strings": "Extra literal values to mask in logs and debug archives when Predbat cannot identify them as credentials automatically.",
-    "redact_strings_labelled": "Named values to mask in logs and debug archives. The label is shown in place of each secret to make redacted diagnostics easier to understand.",
-}
-
-
-INTEGRATION_NAMES = {
-    "axle": "Axle Energy",
-    "sigenergy": "Sigenergy",
-    "solis": "Solis Cloud",
-    "myenergi": "myenergi",
-    "fox": "FoxESS Cloud",
-    "deye": "Deye Cloud",
-    "sunsynk": "Sunsynk Connect",
-    "alphaess": "AlphaESS",
-    "teslemetry": "Teslemetry",
-    "enphase": "Enphase Cloud",
-}
-
-
-INTEGRATION_SETTING_DESCRIPTIONS = {
-    "api_key": "{integration} API key used to authenticate Predbat's requests.",
-    "api_secret": "{integration} API secret paired with the configured API key.",
-    "app_id": "{integration} application identifier supplied for API access.",
-    "app_key": "{integration} application key supplied for API access.",
-    "app_secret": "{integration} application secret supplied for API access.",
-    "key": "{integration} API credential or access key.",
-    "username": "{integration} account username used to authenticate Predbat.",
-    "password": "{integration} account password used to authenticate Predbat.",
-    "inverter_sn": "{integration} inverter serial number or list of serial numbers Predbat should use.",
-    "system_id": "{integration} system identifier or list of system identifiers Predbat should use.",
-    "site_id": "{integration} site identifier or list of site identifiers Predbat should use.",
-    "hub_serial": "{integration} hub serial number associated with the configured account.",
-    "base_url": "{integration} API base URL. Change it only when the service documentation requires a different regional or compatible endpoint.",
-    "mqtt_host": "{integration} MQTT hostname used for live telemetry and control.",
-    "automatic": "Allows Predbat to discover {integration} devices and populate matching apps.yaml settings automatically.",
-    "automatic_ignore_pv": "Keeps {integration} automatic discovery enabled but ignores its PV data when solar generation comes from another source.",
-    "automatic_zappi": "Allows {integration} discovery to configure connected Zappi chargers automatically.",
-    "automatic_eddi": "Allows {integration} discovery to configure connected Eddi diverters automatically.",
-    "enable_controls": "Allows Predbat to send supported control commands to {integration}; disable for monitoring only.",
-    "control_enable": "Allows Predbat to send supported inverter control commands to {integration}; disable for monitoring only.",
-    "control": "Allows Predbat to dispatch supported demand-response or device controls through {integration}.",
-    "zappi_control": "Allows Predbat to control the configured {integration} Zappi charger.",
-    "tbc_control": "Allows Predbat to control the Tesla Backup Controller through {integration}.",
-    "poll_seconds": "Seconds between {integration} status refreshes. Shorter intervals increase API and network use.",
-    "nominal_voltage": "Nominal battery voltage used to convert {integration} current limits into power.",
-    "battery_nominal_voltage": "Nominal battery voltage used to convert {integration} current and power values.",
-    "battery_rate_max": "Maximum battery charge and discharge power reported to the optimiser for {integration}.",
-    "api_delay": "Minimum delay between {integration} API operations.",
-    "min_write_interval": "Minimum seconds between control writes sent to {integration}.",
-    "region": "{integration} account or API region used to select the correct service endpoint.",
-    "data_center": "{integration} data-centre identifier used to select the correct regional API.",
-    "company_id": "{integration} installer or company identifier required by the API.",
-    "auth_method": "Authentication method currently used for {integration}. This is normally managed automatically after sign-in.",
-    "access_token": "Saved {integration} access token. Predbat normally creates and refreshes this automatically.",
-    "token_expires_at": "Expiry time of the saved {integration} access token. Predbat maintains this value automatically.",
-    "token_hash": "Hash used to detect whether the stored {integration} token changed. Predbat maintains this value automatically.",
-    "ca_pem": "Certificate-authority PEM file used to verify the {integration} MQTT service.",
-    "client_pem": "Client certificate PEM file used to authenticate with the {integration} MQTT service.",
-    "client_key": "Private key PEM file paired with the {integration} client certificate.",
-    "cloud_pv_load_ignore": "Ignores {integration} cloud PV and load readings when those measurements are provided by another source.",
-    "hybrid": "Treats the {integration} site as a hybrid installation when interpreting power flow and controls.",
-}
-
-
-def _apps_schema_description(name, spec):
-    """Return purpose-aware help text for an apps.yaml property."""
-    description = APPS_SCHEMA_DESCRIPTIONS.get(name)
-    if description:
-        return description
-
-    for prefix, integration in INTEGRATION_NAMES.items():
-        marker = prefix + "_"
-        if not name.startswith(marker):
-            continue
-        suffix = name[len(marker) :]
-        template = INTEGRATION_SETTING_DESCRIPTIONS.get(suffix)
-        if template:
-            return template.format(integration=integration)
-
-    label = name.replace("_", " ")
-    setting_type = spec.get("type", "string")
-    if "sensor" in setting_type:
-        return f"Home Assistant entity or list of entities supplying {label} data to Predbat for planning, control or dashboard reporting."
-    if "boolean" in setting_type:
-        return f"Controls whether Predbat uses the {label} feature. Disable it when the related integration or behaviour is not required."
-    if "dict" in setting_type:
-        return f"Structured apps.yaml configuration for {label}. Each nested key controls part of this Predbat feature."
-    if "list" in setting_type:
-        return f"Ordered apps.yaml values for {label}. Supply one entry for each relevant device or configured source."
-    return f"Configuration value used by Predbat for {label}. Its expected format is {setting_type.replace('|', ' or ')}."
 
 
 def build_apps_json_schema():
@@ -531,109 +306,49 @@ def build_apps_json_schema():
             "description": "Prefix added to every Home Assistant entity Predbat creates. Change it only when running multiple instances; use lowercase letters, numbers and underscores.",
         },
         "timezone": {"type": "string", "default": "Europe/London", "description": "IANA timezone used to align tariffs, forecasts and plan times, for example Europe/London."},
-        "template": {"type": "boolean", "description": "Marks the file as the unconfigured example template. Remove this setting after replacing the example entities and credentials."},
-        "grid_power": {
-            **_apps_schema_value({"type": "sensor|sensor_list"}),
-            "description": "Live grid power entity or list of entities, normally in watts. Predbat uses the sign to distinguish import from export and sums multiple meters.",
-        },
-        "geserial": {
-            "type": "string",
-            "description": "GivTCP serial-number value or regular-expression lookup used by {geserial} placeholders in entity IDs.",
-        },
-        "geserial2": {
-            "type": "string",
-            "description": "Second GivTCP serial-number value or lookup used by {geserial2} placeholders in multi-inverter entity IDs.",
-        },
-        "auto_restart": {
-            **_apps_schema_value({"type": "dict_list"}),
-            "description": "Home Assistant service calls Predbat may run to restart a failed inverter integration after repeated communication errors.",
-        },
-        "charge_limit_enable": {
-            **_apps_schema_value({"type": "sensor_list"}),
-            "description": "Writable switch for each inverter that enables its scheduled-charge target state of charge.",
-        },
-        "discharge_target_soc": {
-            **_apps_schema_value({"type": "sensor_list"}),
-            "description": "Writable state-of-charge target for each inverter's scheduled forced-discharge window.",
-        },
-        "battery_temperature_history": {
-            **_apps_schema_value({"type": "sensor"}),
-            "description": "Battery temperature history entity used to forecast temperature-dependent charge-rate limits.",
-        },
-        "battery_temperature_charge_curve": {
-            **_apps_schema_value({"type": "int_float_dict"}),
-            "description": "Battery-temperature to C-rate multiplier curve used to reduce charging power when the battery is cold or hot.",
-        },
-        "inverter_clock_skew_start": {
-            "type": "integer",
-            "description": "Minutes added when programming charge-window start times to compensate for an inaccurate inverter clock.",
-        },
-        "inverter_clock_skew_end": {
-            "type": "integer",
-            "description": "Minutes added when programming charge-window end times to compensate for an inaccurate inverter clock.",
-        },
-        "inverter_clock_skew_discharge_start": {
-            "type": "integer",
-            "description": "Minutes added when programming forced-discharge start times to compensate for an inaccurate inverter clock.",
-        },
-        "inverter_clock_skew_discharge_end": {
-            "type": "integer",
-            "description": "Minutes added when programming forced-discharge end times to compensate for an inaccurate inverter clock.",
-        },
-        "octopus_saving_session": {
-            **_apps_schema_value({"type": "sensor"}),
-            "description": "Octopus event or binary-sensor entity announcing Saving Sessions that Predbat may model or join.",
-        },
-        "octopus_free_session": {
-            **_apps_schema_value({"type": "sensor"}),
-            "description": "Octopus event entity announcing Free Electricity sessions that Predbat should include in the plan.",
-        },
-        "metric_standing_charge": {
-            **_apps_schema_value({"type": "sensor"}),
-            "description": "Current daily electricity standing-charge entity, included in Predbat cost totals and comparisons.",
-        },
+        "template": {**_apps_schema_value({"type": "boolean"}), "description": "Marks the file as the unconfigured example template. Remove this setting after replacing the example entities and credentials."},
     }
     config_by_name = {item.get("name"): item for item in CONFIG_ITEMS if item.get("name")}
     for name, spec in APPS_SCHEMA.items():
         value_schema = _apps_schema_value(spec)
-        value_schema["description"] = spec.get("description") or _apps_schema_description(name, spec)
+        value_schema["description"] = spec["description"]
         properties[name] = value_schema
 
-        for name, item in config_by_name.items():
-            value_schema = properties.get(name)
+    for name, item in config_by_name.items():
+        value_schema = properties.get(name)
 
-            if value_schema is None:
-                item_type = item.get("type")
-                if item_type == "switch":
-                    value_schema = {"type": "boolean"}
-                elif item_type == "input_number":
-                    value_schema = {"type": "number"}
-                elif item_type == "select":
-                    value_schema = {"type": "string"}
-                else:
-                    continue
+        if value_schema is None:
+            item_type = item.get("type")
+            if item_type == "switch":
+                value_schema = {"type": ["boolean", "string"], "pattern": APPS_SCHEMA_SWITCH_TEXT}
+            elif item_type == "input_number":
+                value_schema = {"type": "number"}
+            elif item_type == "select":
+                value_schema = {"type": "string"}
+            else:
+                continue
 
-                properties[name] = value_schema
+            properties[name] = value_schema
 
-            # Prefer the proper CONFIG_ITEMS description
-            if item.get("description"):
-                value_schema["description"] = item["description"]
-            elif not value_schema.get("description"):
-                value_schema["description"] = item.get(
-                    "friendly_name",
-                    name.replace("_", " ").capitalize(),
-                )
+        # Prefer the proper CONFIG_ITEMS description
+        if item.get("description"):
+            value_schema["description"] = item["description"]
+        elif not value_schema.get("description"):
+            value_schema["description"] = item.get(
+                "friendly_name",
+                name.replace("_", " ").capitalize(),
+            )
 
-            if "min" in item:
-                value_schema["minimum"] = item["min"]
-            if "max" in item:
-                value_schema["maximum"] = item["max"]
-            if isinstance(item.get("options"), list):
-                value_schema["enum"] = list(item["options"])
-                if "default" in item and item["default"] not in value_schema["enum"]:
-                    value_schema["enum"].append(item["default"])
-            if isinstance(item.get("default"), (str, int, float, bool, list, dict)):
-                value_schema["default"] = item["default"]
+        if "min" in item:
+            value_schema["minimum"] = item["min"]
+        if "max" in item:
+            value_schema["maximum"] = item["max"]
+        if isinstance(item.get("options"), list):
+            value_schema["enum"] = list(item["options"])
+            if "default" in item and item["default"] not in value_schema["enum"]:
+                value_schema["enum"].append(item["default"])
+        if isinstance(item.get("default"), (str, int, float, bool, list, dict)):
+            value_schema["default"] = item["default"]
 
     # PredHeat already owns these entity mappings. Describing the nested keys
     # here lets the editor offer the same Home Assistant entity autocomplete inside
@@ -661,7 +376,10 @@ def build_apps_json_schema():
         }
     )
 
-    required = ["module", "class"] + [name for name, spec in APPS_SCHEMA.items() if spec.get("required")]
+    # Only the AppDaemon loader keys must be written in the file. APPS_SCHEMA "required" items such as
+    # load_today are often bound at runtime by a cloud integration (GE Cloud, Fox, Solis, ...), so their
+    # templates omit them; the engine checks those after binding and only warns.
+    required = ["module", "class"]
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://predbat.local/apps.schema.json",
@@ -684,6 +402,10 @@ def build_apps_json_schema():
 # The /entity history table has a row per half hour, each expanding to the 5-minute slots inside it
 HISTORY_TABLE_ROW_MINUTES = 30
 HISTORY_TABLE_SLOT_MINUTES = 5
+
+# Height in px of the row render_chart() reserves above each chart for the ApexCharts toolbar, so the toolbar
+# no longer sits on top of the legend (#6529). The toolbar's 24px icons plus their padding fit inside it.
+CHART_TOOLBAR_ROW_PX = 32
 
 # Where the Components page's discovery pop-up shows each record container (coordinator.CONTAINER_SPEC)
 # and sub-record (SECTION_SPEC): in the at-a-glance summary, in this order, or only in the folded full
@@ -1037,8 +759,15 @@ WEB_AUTH_PROTECTED_PREFIXES = (
     "/discovery",
     "/browse",
     "/internals",
+    "/api/apps_schema",
+    "/api/apps_yaml",
+    "/api/config",
+    "/api/components",
+    "/api/discovery",
+    "/api/browse",
     "/api/internals",
     "/kraken_key",
+    "/ui/kraken_key",
     "/download",
     "/debug_",
 )
@@ -1066,6 +795,7 @@ class WebInterface(ComponentBase):
 
         # Plugin registration system
         self.registered_endpoints = []
+        self.registered_pages = {}
 
         self.annual_page = LazyPage(lambda: make_annual_page(self))
         self.chat_page = LazyPage(lambda: make_chat_page(self))
@@ -1120,6 +850,87 @@ class WebInterface(ComponentBase):
         """
         self.registered_endpoints.append({"path": path, "handler": handler, "method": method.upper()})
         self.log(f"Registered endpoint: {method.upper()} {path}")
+
+    def register_page(self, page_id, title, path, icon=None, handler=None):
+        """Register a plugin page under Predbat's reserved /plugin/ URL namespace."""
+        if not isinstance(path, str) or not path or path.startswith("//") or any(char in path for char in ("?", "#", "\\", "\x00")):
+            raise ValueError("Plugin page paths must be a safe plugin-local path")
+        path_parts = path.strip("/").split("/")
+        if not path_parts or any(part in ("", ".", "..") for part in path_parts):
+            raise ValueError("Plugin page paths must be a safe plugin-local path")
+        if not asyncio.iscoroutinefunction(handler):
+            raise ValueError("Plugin page handler must be asynchronous")
+        if not isinstance(page_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", page_id):
+            raise ValueError("Plugin page IDs must contain only letters, numbers, underscores or hyphens")
+        if page_id in self.registered_pages:
+            raise ValueError("Plugin page IDs must be unique")
+        route_path = "/plugin/" + "/".join(path_parts)
+        if any(page["path"] == route_path for page in self.registered_pages.values()):
+            raise ValueError("Plugin page paths must be unique")
+        if any(endpoint["path"] == route_path for endpoint in self.registered_endpoints):
+            raise ValueError("Plugin page paths must not also be registered as an endpoint")
+        if icon is not None and (not isinstance(icon, str) or not icon or not icon.replace("-", "").isalnum()):
+            raise ValueError("Plugin page icons must be Material Design Icons names")
+        page = {"id": page_id, "title": title, "path": route_path, "icon": icon, "handler": handler}
+        self.registered_pages[page_id] = page
+        self.log(f"Registered plugin page: {title} ({route_path})")
+
+    async def plugin_page_fragment(self, request, page):
+        """Call a plugin page handler and check its result is an HTML fragment.
+
+        Returns (fragment, None) on success, or (None, response) when the handler's own non-200
+        response should be passed through or its result breaks the fragment contract. Shared by
+        the classic page shell and the modern interface's fragment API so both enforce one contract.
+        """
+        result = await page["handler"](request)
+
+        if isinstance(result, web.Response):
+            if result.status != 200:
+                return None, result
+            if result.content_type != "text/html":
+                return None, web.Response(status=500, text="Plugin page handlers must return an HTML fragment")
+            fragment = result.text
+        elif isinstance(result, str):
+            fragment = result
+        else:
+            return None, web.Response(status=500, text="Plugin page handlers must return an HTML string or text/html response")
+
+        lowered = fragment.lower()
+        if re.search(r"<!doctype\b|<\s*(?:html|head|body)\b", lowered):
+            return None, web.Response(status=500, text="Plugin page handlers must return a fragment, not a complete HTML document")
+
+        return fragment, None
+
+    async def html_plugin_page(self, request, page):
+        """Render a plugin's HTML fragment inside Predbat's standard page shell."""
+        fragment, error = await self.plugin_page_fragment(request, page)
+        if error is not None:
+            return error
+
+        return web.Response(
+            text=self.get_header(page["title"]) + '<main class="plugin-page-content">' + fragment + "</main></body></html>",
+            content_type="text/html",
+        )
+
+    async def html_api_plugin_page(self, request):
+        """Return a plugin page's bare HTML fragment for the modern interface to place in its own shell.
+
+        The page is chosen by ?id=<page_id>; the whole request, query string included, is passed to the
+        plugin's handler, so a plugin page reads its own query parameters the same way in either interface.
+        """
+        page = self.registered_pages.get(request.query.get("id", ""))
+        if page is None:
+            return web.Response(status=404, text="Plugin page not found")
+
+        fragment, error = await self.plugin_page_fragment(request, page)
+        if error is not None:
+            return error
+
+        return web.Response(text=fragment, content_type="text/html", headers={"Cache-Control": "no-store"})
+
+    def plugin_page_summaries(self):
+        """Return the registered plugin pages for the modern navigation, without their handlers."""
+        return [{"id": page["id"], "title": page["title"], "icon": page["icon"]} for page in self.registered_pages.values()]
 
     def subtract_daily(self, hist1, hist2):
         """
@@ -1336,6 +1147,7 @@ class WebInterface(ComponentBase):
         app.router.add_get("/api/config", self.html_api_config)
         app.router.add_post("/api/config", self.html_config_post)
         app.router.add_get("/api/components", self.html_api_components)
+        app.router.add_get("/api/components/discovery", self.html_api_component_discovery)
         app.router.add_get("/api/browse", self.html_api_browse)
         app.router.add_post("/api/login", self.html_api_login)
         app.router.add_get("/browse", self.html_browse)
@@ -1360,6 +1172,10 @@ class WebInterface(ComponentBase):
         if hasattr(self.base, "plugin_system") and self.base.plugin_system:
             self.base.plugin_system.call_hooks("on_web_start")
 
+        # Register plugin pages after plugins have declared them in on_web_start.
+        for page in self.registered_pages.values():
+            app.router.add_get(page["path"], lambda request, page=page: self.html_plugin_page(request, page))
+
         # Register any dynamically registered endpoints
         for endpoint in self.registered_endpoints:
             if endpoint["method"] == "GET":
@@ -1371,7 +1187,7 @@ class WebInterface(ComponentBase):
 
         runner = web.AppRunner(app)
         await runner.setup()
-        site = web.TCPSite(runner, self.get_arg("web_bind", default="0.0.0.0", indirect=False), self.web_port)
+        site = web.TCPSite(runner, "0.0.0.0", self.web_port)
         await site.start()
 
         print("Web interface started")
@@ -2506,7 +2322,9 @@ class WebInterface(ComponentBase):
         if self.base.update_pending:
             calculating = True
         self.update_success_timestamp()
-        return web_helper.get_header_html(title, calculating, self.default_page, self.arg_errors, THIS_VERSION_DISPLAY, self.get_battery_status_icon(), refresh, codemirror=codemirror, chat_enabled=self.chat_enabled())
+        return web_helper.get_header_html(
+            title, calculating, self.default_page, self.arg_errors, THIS_VERSION_DISPLAY, self.get_battery_status_icon(), refresh, codemirror=codemirror, chat_enabled=self.chat_enabled(), plugin_pages=list(self.registered_pages.values())
+        )
 
     def get_chart_series(self, name, results, chart_type, color, hidden=False):
         """
@@ -2542,10 +2360,14 @@ class WebInterface(ComponentBase):
         """
         midnight_str = (self.midnight_utc + timedelta(days=1)).strftime(TIME_FORMAT)
         text = ""
+        # ApexCharts draws its toolbar (zoom, selection, pan, reset, menu) absolutely positioned at the top right of
+        # the chart, in the same band as the top legend, and reserves no room for it: once the legend's long
+        # "value unit / name" entries reach the right-hand edge the toolbar paints over them (#6529). The toolbar is
+        # lifted by one row's height and the container is padded by the same amount below, so the toolbar gets a row
+        # of its own above the legend at every width, and the zoom controls stay available.
+        text += "\n<script>\nvar chart_toolbar_row_px = {};\n".format(CHART_TOOLBAR_ROW_PX)
         if daily_chart:
-            text += """
-<script>
-window.onresize = function(){ location.reload(); };
+            text += """window.onresize = function(){ location.reload(); };
 var width = window.innerWidth;
 var height = window.innerHeight;
 if (width < 600) {
@@ -2568,6 +2390,9 @@ var options = {
     height: height,
     animations: {
         enabled: false
+    },
+    toolbar: {
+        offsetY: -chart_toolbar_row_px
     }
   },
   span: {
@@ -2575,9 +2400,7 @@ var options = {
   },
 """
         else:
-            text += """
-<script>
-window.onresize = function(){ location.reload(); };
+            text += """window.onresize = function(){ location.reload(); };
 var width = window.innerWidth;
 var height = window.innerHeight;
 width = width / 3 * 2;
@@ -2598,7 +2421,10 @@ var options = {
   chart: {
     type: 'line',
     width: width,
-    height: height
+    height: height,
+    toolbar: {
+        offsetY: -chart_toolbar_row_px
+    }
   },
   span: {
     start: 'day'
@@ -2761,6 +2587,8 @@ var options = {
         text += "  var wrapper = document.createElement('div');\n"
         text += "  wrapper.appendChild(heading);\n"
         text += "  container.parentNode.insertBefore(wrapper, container);\n"
+        # The empty row the toolbar is lifted into (see chart_toolbar_row_px above)
+        text += "  container.style.paddingTop = chart_toolbar_row_px + 'px';\n"
         text += "})();\n"
         # getElementById (not a '#id' CSS selector) - tagname can be unit-derived (e.g. "chart_%")
         # and '%' is not a valid unescaped CSS identifier character, which would throw in querySelector
@@ -3277,6 +3105,7 @@ chart.render();
                 "read_only": read_only,
                 "active": predbat_active,
                 "chat_enabled": self.chat_enabled(),
+                "plugin_pages": self.plugin_page_summaries(),
                 "load_ml_enabled": bool(self.base.get_arg("load_ml_enable", False)),
                 "predheat_enabled": bool(getattr(self.base, "predheat", None) and self.base.get_arg("predheat_enable", False)),
                 # Configuration health
@@ -4209,8 +4038,11 @@ chart.render();
         app.router.add_delete("/api/house/image/{variant}", self.house_page.delete_image)
         app.router.add_get("/ui", self.html_modern_ui_redirect)
         app.router.add_get("/ui/", self.html_modern_ui)
-        for page in ("dash", "plan", "overview", "charts", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme"):
+        for page in ("dash", "plan", "overview", "charts", "entity", "compare", "annual", "chat", "config", "apps", "apps_editor", "components", "log", "browse", "discovery", "cards", "internals", "docs", "theme", "kraken_key"):
             app.router.add_get("/ui/" + page, self.html_modern_ui)
+        # Plugin pages: a flat /ui/plugin?id=<page_id> keeps relative asset and API URLs one level under /ui/
+        app.router.add_get("/ui/plugin", self.html_modern_ui)
+        app.router.add_get("/api/plugin_page", self.html_api_plugin_page)
         app.router.add_get("/ui/{filename:predbat_ui[^/]*}", self.html_modern_ui_asset)
 
     async def html_modern_ui_redirect(self, request):
@@ -4224,14 +4056,19 @@ chart.render();
     async def html_modern_ui_asset(self, request, filename=None):
         """Serve only flat, prefixed UI assets from the installation directory."""
         filename = filename if filename is not None else request.match_info.get("filename", "")
-        if not re.fullmatch(r"predbat_ui(?:_[A-Za-z0-9_.-]+)?\.(?:html|js|css|webp|svg|png|woff2)", filename):
+        if not UI_ASSET_FILENAME_PATTERN.fullmatch(filename):
             raise web.HTTPNotFound()
         asset_path = os.path.join(os.path.dirname(os.path.realpath(__file__)), filename)
         if os.path.islink(asset_path) or not os.path.isfile(asset_path):
             if filename == "predbat_ui.html":
                 return web.Response(status=503, text="Modern web interface files are unavailable")
             raise web.HTTPNotFound()
-        response = UIFileResponse(asset_path, headers={"Cache-Control": "no-cache"})
+        # Name the type rather than leave it to aiohttp, which guesses from its own MimeTypes() table of Python's
+        # built-in types only (it reads no system mime.types file). That table depends on the interpreter: .woff2
+        # is in it from Python 3.14 and .webp (strict) from 3.13, so on older versions those went out as
+        # application/octet-stream (#6572)
+        headers = {"Cache-Control": "no-cache", "Content-Type": UI_ASSET_CONTENT_TYPES[os.path.splitext(filename)[1]]}
+        response = UIFileResponse(asset_path, headers=headers)
         if filename.endswith((".html", ".js", ".css", ".svg")):
             response.headers["Vary"] = "Accept-Encoding"
             response.enable_compression()
@@ -4656,7 +4493,7 @@ chart.render();
 
         def combined_series(history_key, forecast):
             series = prune_today(history_attribute(history, attributes=True, state_key=history_key), self.now_utc, self.midnight_utc, prune=False, prune_past_days=7, prune_future=True)
-            for offset, time_label in zip(MARGINAL_TIME_OFFSETS, time_labels):
+            for offset, time_label in zip(self.marginal_time_offsets, time_labels):
                 series[(self.now_utc + timedelta(minutes=offset)).isoformat()] = forecast.get(time_label, 0)
             return series
 
@@ -4810,6 +4647,9 @@ chart.render();
         if chart in ("PVCalibration", "PVAccuracy"):
             # PVAccuracy is the old name of this page, kept so saved links open it
             return self.get_pv_calibration_chart()
+        if chart in PREDHEAT_CHARTS:
+            # PredHeat runs on its own timer and publishes its own entities, so these do not wait for a Predbat plan
+            return self.get_predheat_chart(chart)
         now_str = self.now_utc.strftime(TIME_FORMAT)
         soc_kw_best = self.get_entity_results(self.prefix + ".soc_kw_best")
         battery_power_best = self.get_entity_results(self.prefix + ".battery_power_best")
@@ -5222,8 +5062,7 @@ chart.render();
 
                 # Build forward-looking series from matrix — use actual datetime from offset, not just HH:MM
                 fwd_low, fwd_med, fwd_high, fwd_ev, fwd_import_fwd, fwd_export_fwd = {}, {}, {}, {}, {}, {}
-                for idx, offset in enumerate(MARGINAL_TIME_OFFSETS):
-                    t_label = time_labels[idx]
+                for offset, t_label in zip(self.marginal_time_offsets, time_labels):
                     ts = (self.now_utc + timedelta(minutes=offset)).isoformat()
                     fwd_low[ts] = matrix.get(MARGINAL_EXTRA_KWH_LEVELS[0], {}).get(t_label, 0)
                     fwd_med[ts] = matrix.get(MARGINAL_EXTRA_KWH_LEVELS[1], {}).get(t_label, 0)
@@ -5286,6 +5125,10 @@ chart.render();
         if self.base.get_arg("load_ml_enable", False):
             text += f'<a href="./charts?chart=LoadML" class="{"active" if chart == "LoadML" else ""}">LoadML</a>'
             text += f'<a href="./charts?chart=LoadMLPower" class="{"active" if chart == "LoadMLPower" else ""}">LoadMLPower</a>'
+        # Only show the PredHeat charts when PredHeat is configured and switched on
+        if self.predheat_charts_enabled():
+            for predheat_chart in PREDHEAT_CHARTS:
+                text += f'<a href="./charts?chart={predheat_chart}" class="{"active" if chart == predheat_chart else ""}">{predheat_chart}</a>'
         text += "</div>"
 
         if chart not in ("MarginalCosts", "Curves", "PVCalibration", "PVAccuracy"):
@@ -5293,6 +5136,90 @@ chart.render();
         text += self.get_chart(chart=chart)
         text += "</body></html>\n"
         return web.Response(content_type="text/html", text=text)
+
+    def predheat_charts_enabled(self):
+        """Whether the PredHeat charts belong in the Charts menu: PredHeat is configured in apps.yaml and switched on."""
+        return self.base.predheat is not None and bool(self.get_arg("predheat_enable", False))
+
+    def get_predheat_results(self, entity_id):
+        """
+        A PredHeat entity's forecast series, read from its live 'results' attribute.
+
+        PredHeat publishes with set_state_wrapper(), not Output.dashboard_item(), so its entities are never in
+        dashboard_values and get_entity_results() would find nothing. A None point (heat_to_temp while the heating
+        is off) is passed on as a JS null, which ApexCharts draws as a gap; written out as Python's None it would
+        be an undefined name that stops the chart script.
+        """
+        results = self.get_state_wrapper(entity_id, attribute="results", default=None)
+        if not isinstance(results, dict):
+            return {}
+        return {stamp: "null" if value is None else value for stamp, value in results.items()}
+
+    def get_predheat_history(self, entity_id, prune_past_days=0, offset_minutes=0):
+        """
+        A PredHeat entity's recorded state from midnight (or prune_past_days before it) until now.
+
+        offset_minutes moves each point forward, so a +1h prediction recorded at 10:00 is drawn at 11:00, the time
+        it was forecasting, where it can be read against the actual value.
+        """
+        history = history_attribute(self.get_history_wrapper(entity_id, prune_past_days + 2, required=False))
+        return prune_today(history, self.now_utc, self.midnight_utc, prune=True, prune_past_days=prune_past_days, offset_minutes=offset_minutes)
+
+    def get_predheat_chart(self, chart):
+        """
+        The PredHeat charts: Temperature, Heating Cost and Calibration, the three charts in
+        templates/example_chart_predheat.yaml_template drawn natively.
+        """
+        predheat = self.base.predheat
+        if predheat is None:
+            return "<br><h2>PredHeat is not configured &mdash; add a predheat section to apps.yaml to use these charts</h2>"
+        prefix = predheat.prefix + "."
+        temp_unit = predheat.display_unit
+        now_str = self.now_utc.strftime(TIME_FORMAT)
+
+        def energy_axis(series_data):
+            """Energy goes on its own axis, as kWh and degrees share no sensible scale; None when no energy series has data."""
+            names = [series["name"] for series in series_data if series.get("unit") == "kWh" and series.get("data")]
+            return [{"title": "kWh", "series_names": names, "decimals": 1, "opposite": True}] if names else None
+
+        if chart == "PredHeat":
+            series_data = [
+                {"name": "Internal Temp Actual", "data": self.get_predheat_history(prefix + "internal_temp"), "stroke_width": "2", "color": "#3291a8", "unit": temp_unit},
+                {"name": "External Temp Actual", "data": self.get_predheat_history(prefix + "external_temp"), "stroke_width": "2", "color": "#15eb8b", "unit": temp_unit},
+                {"name": "Target Temp Actual", "data": self.get_predheat_history(prefix + "target_temp"), "stroke_width": "2", "stroke_curve": "stepline", "color": "#e8972c", "unit": temp_unit},
+                {"name": "Volume Temp Actual", "data": self.get_predheat_history(prefix + "volume_temp"), "stroke_width": "2", "color": "#9b59b6", "unit": temp_unit},
+                {"name": "Energy Actual", "data": self.get_predheat_history(prefix + "heat_energy"), "stroke_width": "2", "color": "#eb2323", "unit": "kWh"},
+                {"name": "Internal Temp Predicted", "data": self.get_predheat_results(prefix + "internal_temp"), "stroke_width": "4", "color": "#3291a8", "unit": temp_unit},
+                {"name": "External Temp Predicted", "data": self.get_predheat_results(prefix + "external_temp"), "stroke_width": "2", "color": "#15eb8b", "unit": temp_unit},
+                {"name": "Target Temp Predicted", "data": self.get_predheat_results(prefix + "target_temp"), "stroke_width": "2", "stroke_curve": "stepline", "color": "#e8972c", "unit": temp_unit},
+                {"name": "Heat To Temperature", "data": self.get_predheat_results(prefix + "heat_to_temp"), "opacity": "0.1", "stroke_width": "3", "stroke_curve": "stepline", "chart_type": "area", "color": "#f5c43d", "unit": temp_unit},
+                {"name": "Volume Temp Predicted", "data": self.get_predheat_results(prefix + "volume_temp"), "stroke_width": "2", "color": "#9b59b6", "unit": temp_unit},
+                {"name": "Energy Predicted", "data": self.get_predheat_results(prefix + "heat_energy"), "stroke_width": "2", "color": "#eb2323", "unit": "kWh"},
+            ]
+            return self.render_chart(series_data, temp_unit, "PredHeat Temperature", now_str, extra_yaxis=energy_axis(series_data))
+        if chart == "PredHeatCost":
+            # PredHeat's costs come from the import rates, so they are in the minor currency unit
+            currency = self.currency_symbols[1]
+            series_data = [
+                {"name": "Actual", "data": self.get_predheat_results(prefix + "cost_today"), "stroke_width": "2", "color": "#3291a8", "unit": currency},
+                {"name": "Predicted", "data": self.get_predheat_results(prefix + "cost"), "stroke_width": "2", "color": "#eb2323", "unit": currency},
+            ]
+            return self.render_chart(series_data, currency, "PredHeat Heating Cost", now_str)
+        # Calibration: what PredHeat predicted 1, 2 and 8 hours ahead, each drawn at the time it was forecasting,
+        # against what then happened, from midnight yesterday
+        series_data = [
+            {"name": "Internal Temp Actual", "data": self.get_predheat_history(prefix + "internal_temp", prune_past_days=1), "stroke_width": "3", "stroke_curve": "stepline", "color": "#3291a8", "unit": temp_unit},
+            {"name": "Internal Temp +1h", "data": self.get_predheat_history(prefix + "internal_temp_h1", prune_past_days=1, offset_minutes=60), "stroke_curve": "stepline", "color": "#f5a442", "unit": temp_unit},
+            {"name": "Internal Temp +2h", "data": self.get_predheat_history(prefix + "internal_temp_h2", prune_past_days=1, offset_minutes=60 * 2), "stroke_curve": "stepline", "color": "#cd23eb", "unit": temp_unit},
+            {"name": "Internal Temp +8h", "data": self.get_predheat_history(prefix + "internal_temp_h8", prune_past_days=1, offset_minutes=60 * 8), "stroke_curve": "stepline", "color": "#9b59b6", "unit": temp_unit},
+            {"name": "External Temp Actual", "data": self.get_predheat_history(prefix + "external_temp", prune_past_days=1), "stroke_curve": "stepline", "color": "#15eb8b", "unit": temp_unit},
+            {"name": "Target Temp Actual", "data": self.get_predheat_history(prefix + "target_temp", prune_past_days=1), "stroke_curve": "stepline", "color": "#e8972c", "unit": temp_unit},
+            {"name": "Volume Temp Actual", "data": self.get_predheat_history(prefix + "volume_temp", prune_past_days=1), "stroke_curve": "stepline", "color": "#a8a8a7", "unit": temp_unit},
+            {"name": "Energy Actual", "data": self.get_predheat_history(prefix + "heat_energy", prune_past_days=1), "stroke_width": "2", "stroke_curve": "stepline", "color": "#eb2323", "unit": "kWh"},
+            {"name": "Energy +1h", "data": self.get_predheat_history(prefix + "heat_energy_h1", prune_past_days=1, offset_minutes=60), "stroke_curve": "stepline", "color": "#e377c2", "unit": "kWh"},
+            {"name": "Energy +8h", "data": self.get_predheat_history(prefix + "heat_energy_h8", prune_past_days=1, offset_minutes=60 * 8), "stroke_curve": "stepline", "color": "#8c564b", "unit": "kWh"},
+        ]
+        return self.render_chart(series_data, temp_unit, "PredHeat Calibration", now_str, extra_yaxis=energy_axis(series_data))
 
     def get_curves_chart(self):
         """
@@ -7170,6 +7097,8 @@ location.replace(modern ? './ui/' : DESTINATION);
         from components import COMPONENT_LIST
 
         active_components = set(self.base.components.get_active())
+        # Discovery status per component: the ones listed here get the Discovery line and info button
+        discovery_status = self._discovery_status_map()
         result = []
 
         for component_name in self.base.components.get_all():
@@ -7208,6 +7137,7 @@ location.replace(modern ? './ui/' : DESTINATION);
                     "entity_count": self.count_entities_matching_filter(event_filter) if event_filter else None,
                     "event_filter": event_filter or None,
                     "settings": settings,
+                    "discovery": self._discovery_status_text(discovery_status[component_name]) if component_name in discovery_status else None,
                 }
             )
 
@@ -7276,10 +7206,6 @@ location.replace(modern ? './ui/' : DESTINATION);
         parts = ["{} {}".format(count, section[:-1] if count == 1 and section.endswith("s") else section) for section, count in counts.items()]
         return ", ".join(parts) if parts else "nothing reported"
 
-    def _discovery_label(self, key):
-        """A field name as a label: underscores become spaces, and the name is otherwise as reported."""
-        return html_module.escape(str(key).replace("_", " "))
-
     def _discovery_chips_html(self, items, off=()):
         """Render values as chips, struck through for any in `off`. Values are escaped."""
         return "".join("<span class='discovery-chip{}'>{}</span>".format(" discovery-chip-off" if item in off else "", html_module.escape(str(item))) for item in items)
@@ -7294,25 +7220,31 @@ location.replace(modern ? './ui/' : DESTINATION);
             return self._discovery_value_html(value)
         return html_module.escape(str(value))
 
-    def _discovery_glance_html(self, record):
-        """Render one record's at-a-glance summary: what it is, how big it is, and what it does.
+    def _discovery_glance_rows(self, record):
+        """Return one record's at-a-glance summary as (label, value, off) rows: what it is, how big it is, and what it does.
 
         Built by rule from the record's own shape, never from a list of field names, so a field a
         reporter adds later appears here with no change to this page. Identity containers come
         first (serial, account ids, model, firmware), then the record's own top-level facts and
         lists (type, composition, functions, flags), then its sizes and the rest of the summary
         containers in DISCOVERY_GLANCE_CONTAINERS order, then any container this page has never
-        been told about, and finally "Predbat controls": the entities it can write to. Field names
-        are shown with underscores as spaces; values are shown as reported.
+        been told about, and finally "Predbat controls": the entities it can write to. Labels are
+        field names with underscores as spaces, unescaped; values are as reported. `off` is None
+        except on the capabilities row, where it lists the capabilities reported false, so a
+        renderer can draw them struck through. Shared by the classic pop-up and /api/components/discovery.
         """
         placed = set(DISCOVERY_GLANCE_CONTAINERS) | set(DISCOVERY_FOLDED_CONTAINERS)
         identity = ("hardware_ids", "account_ids", "info")
         rows = []
 
+        def label(key):
+            """A field name as a label: underscores become spaces, and the name is otherwise as reported."""
+            return str(key).replace("_", " ")
+
         def add_container(container):
             """Add one summary row per key of a mapping-valued container."""
             for key, value in container.items():
-                rows.append((self._discovery_label(key), self._discovery_glance_value_html(value)))
+                rows.append((label(key), value, None))
 
         for name in identity:
             if isinstance(record.get(name), dict):
@@ -7320,13 +7252,13 @@ location.replace(modern ? './ui/' : DESTINATION);
         for key, value in record.items():
             if key in ("device_id", "source") or key in placed or isinstance(value, dict):
                 continue
-            rows.append((self._discovery_label(key), self._discovery_glance_value_html(value)))
+            rows.append((label(key), value, None))
         for name in DISCOVERY_GLANCE_CONTAINERS:
             value = record.get(name)
             if name in identity or not isinstance(value, dict):
                 continue
             if name == "capabilities":
-                rows.append((self._discovery_label(name), self._discovery_chips_html([str(key).replace("_", " ") for key in value], off={str(key).replace("_", " ") for key, flag in value.items() if not flag})))
+                rows.append((label(name), [label(key) for key in value], [label(key) for key, flag in value.items() if not flag]))
             else:
                 add_container(value)
         for key, value in record.items():
@@ -7334,15 +7266,50 @@ location.replace(modern ? './ui/' : DESTINATION);
                 add_container(value)
         entities = record.get("entities")
         if isinstance(entities, dict):
-            controls = [str(key).replace("_", " ") for key, descriptor in entities.items() if isinstance(descriptor, dict) and descriptor.get("access") == "rw"]
+            controls = [label(key) for key, descriptor in entities.items() if isinstance(descriptor, dict) and descriptor.get("access") == "rw"]
             if controls:
-                rows.append(("Predbat controls", self._discovery_chips_html(controls)))
+                rows.append(("Predbat controls", controls, None))
+        return rows
 
+    def _discovery_glance_html(self, record):
+        """Render one record's at-a-glance summary (see _discovery_glance_rows) as a table; labels and values are escaped."""
         text = "<table class='discovery-glance'>\n"
-        for label, value in rows:
-            text += "<tr><td>{}</td><td>{}</td></tr>\n".format(label, value)
+        for label, value, off in self._discovery_glance_rows(record):
+            rendered = self._discovery_chips_html(value, off=set(off)) if off is not None else self._discovery_glance_value_html(value)
+            text += "<tr><td>{}</td><td>{}</td></tr>\n".format(html_module.escape(label), rendered)
         text += "</table>\n"
         return text
+
+    def _discovery_component_meta(self, catalogue, name):
+        """The pop-up's status line for one component: when and what it reported, or why it has nothing to show."""
+        status = catalogue.get("components", {}).get(name)
+        if status is None:
+            return "This component has no discovery reporter."
+        if status.get("status") != "ok":
+            return DISCOVERY_STATUS_SENTENCE.get(status.get("status"), "This component's discovery status is {}.".format(status.get("status")))
+        meta = []
+        reported_at = status.get("reported_at")
+        if reported_at:
+            try:
+                meta.append("Reported {}".format(format_time_ago(datetime.fromisoformat(reported_at)).lower()))
+            except (TypeError, ValueError):
+                meta.append("Reported {}".format(reported_at))
+        if "automatic" in status:
+            meta.append("automatic: {}".format("yes" if status["automatic"] else "no"))
+        meta.append(self._discovery_status_text(status))
+        return " · ".join(meta)
+
+    def _discovery_component_records(self, catalogue, name):
+        """Every record the named component reported, as (section, record) with the section in the singular."""
+        meta_keys = ("schema_version", "generated", "components", "observations")
+        found = []
+        for section, records in catalogue.items():
+            if section in meta_keys or not isinstance(records, list):
+                continue
+            for record in records:
+                if isinstance(record, dict) and record.get("source") == name:
+                    found.append((section[:-1] if section.endswith("s") else section, record))
+        return found
 
     def _discovery_component_html(self, catalogue, name):
         """Render the Components page pop-up body for one component: its status, then each record it reported.
@@ -7354,40 +7321,14 @@ location.replace(modern ? './ui/' : DESTINATION);
 
         display_name = COMPONENT_LIST.get(name, {}).get("name", name)
         text = "<h2 class='discovery-modal-title'>{} · discovery</h2>\n".format(html_module.escape(str(display_name)))
+        text += "<div class='discovery-meta'>{}</div>\n".format(html_module.escape(self._discovery_component_meta(catalogue, name)))
 
-        status = catalogue.get("components", {}).get(name)
-        if status is None:
-            text += "<div class='discovery-meta'>This component has no discovery reporter.</div>\n"
-        elif status.get("status") == "ok":
-            meta = []
-            reported_at = status.get("reported_at")
-            if reported_at:
-                try:
-                    meta.append("Reported {}".format(format_time_ago(datetime.fromisoformat(reported_at)).lower()))
-                except (TypeError, ValueError):
-                    meta.append("Reported {}".format(reported_at))
-            if "automatic" in status:
-                meta.append("automatic: {}".format("yes" if status["automatic"] else "no"))
-            meta.append(self._discovery_status_text(status))
-            text += "<div class='discovery-meta'>{}</div>\n".format(html_module.escape(" · ".join(meta)))
-        else:
-            sentence = DISCOVERY_STATUS_SENTENCE.get(status.get("status"), "This component's discovery status is {}.".format(status.get("status")))
-            text += "<div class='discovery-meta'>{}</div>\n".format(html_module.escape(sentence))
-
-        meta_keys = ("schema_version", "generated", "components", "observations")
-        for section, records in catalogue.items():
-            if section in meta_keys or not isinstance(records, list):
-                continue
-            for record in records:
-                if not isinstance(record, dict) or record.get("source") != name:
-                    continue
-                text += "<div class='discovery-card'>\n"
-                text += "<div class='discovery-card-title'>{}<span class='discovery-source'>{}</span></div>\n".format(
-                    html_module.escape(str(record.get("device_id", "(no device_id)"))), html_module.escape(section[:-1] if section.endswith("s") else section)
-                )
-                text += self._discovery_glance_html(record)
-                text += "<details><summary>Full record</summary>\n{}</details>\n".format(self._discovery_record_html(record))
-                text += "</div>\n"
+        for section, record in self._discovery_component_records(catalogue, name):
+            text += "<div class='discovery-card'>\n"
+            text += "<div class='discovery-card-title'>{}<span class='discovery-source'>{}</span></div>\n".format(html_module.escape(str(record.get("device_id", "(no device_id)"))), html_module.escape(section))
+            text += self._discovery_glance_html(record)
+            text += "<details><summary>Full record</summary>\n{}</details>\n".format(self._discovery_record_html(record))
+            text += "</div>\n"
 
         text += "<p><a href='./discovery'>Open the full discovery page &rarr;</a></p>\n"
         return text
@@ -7405,6 +7346,38 @@ location.replace(modern ? './ui/' : DESTINATION);
         if catalogue is None:
             return web.Response(content_type="text/html", text="<div class='discovery-empty'>Discovery is not available - no component coordinator is running yet.</div>\n")
         return web.Response(content_type="text/html", text=self._discovery_component_html(catalogue, name))
+
+    async def html_api_component_discovery(self, request):
+        """Return one component's discovery info as JSON, for the new interface's Components page pop-up.
+
+        Carries the same content as html_component_discovery: the status line, then per record its
+        glance rows (see _discovery_glance_rows) and the full record. Reads the redacted catalogue.
+        """
+        from components import COMPONENT_LIST
+
+        name = str(request.query.get("name", ""))
+        coordinator = self._coordinator()
+        catalogue = None
+        if coordinator is not None:
+            try:
+                catalogue = coordinator.catalogue()
+            except Exception as e:
+                self.log("Warn: Web: failed to read the discovery catalogue: {}".format(e))
+        if catalogue is None:
+            return web.json_response({"error": "Discovery is not available - no component coordinator is running yet."}, status=503)
+        records = [
+            {
+                "device_id": str(record.get("device_id", "(no device_id)")),
+                "section": section,
+                "glance": [{"label": label, "value": value, "off": off} for label, value, off in self._discovery_glance_rows(record)],
+                "record": record,
+            }
+            for section, record in self._discovery_component_records(catalogue, name)
+        ]
+        return web.json_response(
+            {"name": name, "display_name": COMPONENT_LIST.get(name, {}).get("name", name), "meta": self._discovery_component_meta(catalogue, name), "records": records},
+            dumps=lambda data: json.dumps(data, default=str),
+        )
 
     async def html_components(self, request):
         """
@@ -7812,7 +7785,13 @@ document.addEventListener('DOMContentLoaded', function() {
                 # Check if in required_or list
                 is_required_or = config_key in required_or or arg_name in required_or
 
-                result_args.append({"config_key": config_key, "required": required, "required_or": is_required_or, "current_value": current_value, "default": default, "type": field_type})
+                # A credential's registry default can itself be a credential (ha_key defaults to the
+                # add-on's SUPERVISOR_TOKEN), and both editors print the default, so withhold it
+                secret = bool(arg_info.get("secret"))
+                if secret:
+                    default = None
+
+                result_args.append({"config_key": config_key, "required": required, "required_or": is_required_or, "secret": secret, "current_value": current_value, "default": default, "type": field_type})
 
             return web.json_response({"success": True, "component_name": component_name, "display_name": display_name, "args": result_args})
 

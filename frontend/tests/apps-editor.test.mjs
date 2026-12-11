@@ -51,7 +51,7 @@ config = ast.parse((root / 'apps/predbat/config.py').read_text())
 config.body = [node for node in config.body if not isinstance(node, (ast.Import, ast.ImportFrom))]
 exec(compile(config, 'config.py', 'exec'), namespace)
 web = ast.parse((root / 'apps/predbat/web.py').read_text())
-names = {'_apps_schema_value', '_apps_schema_description', 'build_apps_json_schema', 'APPS_SCHEMA_DESCRIPTIONS', 'INTEGRATION_NAMES', 'INTEGRATION_SETTING_DESCRIPTIONS'}
+names = {'_apps_schema_value', '_apps_schema_case_insensitive', 'APPS_SCHEMA_BOOLEAN_TEXT', 'APPS_SCHEMA_SWITCH_TEXT', '_apps_schema_description', 'build_apps_json_schema', 'APPS_SCHEMA_DESCRIPTIONS', 'INTEGRATION_NAMES', 'INTEGRATION_SETTING_DESCRIPTIONS'}
 selected = [node for node in web.body if isinstance(node, ast.FunctionDef) and node.name in names or isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id in names for target in node.targets)]
 exec(compile(ast.Module(body=selected, type_ignores=[]), 'web.py', 'exec'), namespace)
 print(json.dumps({'schema': namespace['build_apps_json_schema'](), 'specs': namespace['APPS_SCHEMA'], 'config_items': namespace['CONFIG_ITEMS']}))
@@ -258,4 +258,103 @@ test('every declared numeric range rejects values outside its bounds', () => {
     if (Object.hasOwn(spec, 'min')) assert.ok(fieldDiagnostics(name, spec.min - 1).length, name)
     if (Object.hasOwn(spec, 'max')) assert.ok(fieldDiagnostics(name, spec.max + 1).length, name)
   }
+})
+
+// Cloud integrations (GE Cloud, Fox, Solis, Teslemetry...) bind load_today at runtime, so their apps.yaml omits it.
+const backendDiagnostics = doc => support.createAppsYamlLinter()({ state: EditorState.create({ doc, extensions: [yaml(), support.stateExtensions(backendDefinitions.schema)] }) })
+
+test('cloud templates that leave load_today to their integration have no editor errors', async () => {
+  for (const name of ['ge_cloud_octopus_standalone', 'fox_cloud', 'solis_cloud', 'teslemetry']) {
+    const doc = await readFile(new URL(`../../templates/${name}.yaml`, import.meta.url), 'utf8')
+    assert.doesNotMatch(doc, /^\s*load_today:/m, `${name} template should omit load_today`)
+    assert.deepEqual(backendDiagnostics(doc).map(error => error.message), [], name)
+  }
+})
+
+test('a missing required setting marks its parent key, not the whole block', () => {
+  const doc = 'pred_bat:\n  class: PredBat\n  prefix: predbat\n  timezone: Europe/London\n'
+  const errors = backendDiagnostics(doc)
+  assert.equal(errors.length, 1)
+  assert.match(errors[0].message, /module/)
+  assert.deepEqual([errors[0].from, errors[0].to], [0, 'pred_bat'.length])
+})
+
+// A boolean setting, taken from the backend schema so the tests follow it.
+const booleanSetting = Object.entries(backendSchema).find(([, property]) => [property.type].flat().includes('boolean') && ![property.type].flat().includes('array'))[0]
+const header = 'pred_bat:\n  module: predbat\n  class: PredBat\n'
+// More than CodeMirror's initial 3000-character parse, as in a real apps.yaml.
+const filler = Array.from({ length: 200 }, (_, index) => `  # filler comment line ${index} to push later settings beyond the initial parse\n`).join('')
+
+test('an error late in a long apps.yaml is marked on its setting, not at the start of the file', () => {
+  const doc = `${header}${filler}  ${booleanSetting}: "maybe"\n`
+  const errors = backendDiagnostics(doc)
+  assert.equal(errors.length, 1, JSON.stringify(errors))
+  assert.ok(errors[0].from > filler.length, `error at ${errors[0].from}: ${errors[0].message}`)
+  assert.equal(doc.slice(errors[0].from, errors[0].to), '"maybe"')
+})
+
+test('YAML 1.1 booleans are read the way Predbat reads apps.yaml', () => {
+  for (const value of ['on', 'off', 'yes', 'no', 'True', 'false']) {
+    const doc = `${header}  ${booleanSetting}: ${value}\n`
+    assert.deepEqual(backendDiagnostics(doc).map(error => error.message), [], value)
+    assert.equal(typeof support.parseAppsYamlState(EditorState.create({ doc, extensions: [yaml()] })).data.pred_bat[booleanSetting], 'boolean', value)
+  }
+})
+
+test('an error in a setting brought in by a YAML merge key is marked where the setting is written', () => {
+  const doc = `${header}  shared: &shared\n    ${booleanSetting}: "maybe"\n  <<: *shared\n`
+  const errors = backendDiagnostics(doc)
+  assert.equal(errors.length, 1, JSON.stringify(errors))
+  assert.equal(doc.slice(errors[0].from, errors[0].to), '"maybe"')
+})
+
+test('an error in a list item is marked on that item, in block and flow lists', () => {
+  for (const [list, bad] of [
+    ['\n    - true\n    - "maybe"', '"maybe"'],
+    ['\n  - true\n  - "maybe"', '"maybe"'],
+    [' [true, "maybe"]', '"maybe"'],
+  ]) {
+    const doc = `${header}${filler}  car_charging_exclusive:${list}\n`
+    const errors = backendDiagnostics(doc)
+    assert.equal(errors.length, 1, JSON.stringify(errors))
+    assert.equal(doc.slice(errors[0].from, errors[0].to), bad, `${list}: ${errors[0].message} at ${errors[0].from}`)
+  }
+})
+
+test('boolean settings accept the text and entity forms Predbat converts at runtime', () => {
+  // get_arg() with a boolean default reads these through get_arg_bool(), and resolves an entity id first.
+  for (const value of ["'false'", "'True'", "'off'", "'ON'", "'Enabled'", 'switch.car_exclusive', 'input_boolean.exclusive']) {
+    assert.deepEqual(backendDiagnostics(`${header}  car_charging_exclusive:\n  - ${value}\n`).map(error => error.message), [], value)
+    assert.deepEqual(backendDiagnostics(`${header}  car_charging_exclusive: ${value}\n`).map(error => error.message), [], value)
+  }
+  for (const value of ['"maybe"', '"tru"', '123']) {
+    assert.ok(backendDiagnostics(`${header}  car_charging_exclusive:\n  - ${value}\n`).length, value)
+  }
+  assert.deepEqual(backendDiagnostics(`${header}  car_charging_exclusive:\n  - "maybe"\n`).map(error => error.message), ['Expected true or false (or on/off, yes/no, enabled/disabled, or an entity id), but received `maybe`.'])
+})
+
+test('template takes the same text booleans as other get_arg() boolean settings', () => {
+  for (const value of ["'false'", "'no'", 'True', 'off']) {
+    assert.deepEqual(backendDiagnostics(`${header}  template: ${value}\n`).map(error => error.message), [], value)
+  }
+  assert.ok(backendDiagnostics(`${header}  template: "maybe"\n`).length)
+})
+
+test('config switches set in apps.yaml accept only the text the switch loader reads as on or off', () => {
+  // A CONFIG_ITEMS switch in apps.yaml becomes the item's default, and the loader reads text as on only for
+  // on/true/enable: "yes" or "enabled" would silently turn the switch off, so the editor must not accept them.
+  const switchName = backendDefinitions.config_items.find(item => item.type === 'switch' && !Object.hasOwn(backendDefinitions.specs, item.name)).name
+  for (const value of ['true', "'false'", "'on'", "'OFF'", "'Enable'", "'disable'"]) {
+    assert.deepEqual(backendDiagnostics(`${header}  ${switchName}: ${value}\n`).map(error => error.message), [], `${switchName}: ${value}`)
+  }
+  for (const value of ["'yes'", "'enabled'", 'switch.some_switch', '"maybe"']) {
+    const errors = backendDiagnostics(`${header}  ${switchName}: ${value}\n`)
+    assert.equal(errors.length, 1, `${switchName}: ${value}`)
+    assert.doesNotMatch(errors[0].message, /\[oO\]/, 'message should not show the raw pattern')
+  }
+})
+
+test('a config switch message lists only the forms a switch accepts', () => {
+  const switchName = backendDefinitions.config_items.find(item => item.type === 'switch' && !Object.hasOwn(backendDefinitions.specs, item.name)).name
+  assert.deepEqual(backendDiagnostics(`${header}  ${switchName}: 'yes'\n`).map(error => error.message), ['Expected true or false (or on/off or enable/disable), but received `yes`.'])
 })

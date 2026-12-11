@@ -29,7 +29,7 @@ import time
 import threading
 
 # Master version, must be updated for a release
-THIS_VERSION = "v9.12.0"
+THIS_VERSION = "v10.0.1"
 THIS_VERSION_DISPLAY = THIS_VERSION
 
 # from memory_profiler import profile
@@ -105,7 +105,6 @@ from utils import (
     find_unmasked_secret_paths,
     secret_reference_yaml_loader,
     is_entity_id,
-    normalise_entity_prefix,
     mask_secret_args,
     malloc_trim,
     limit_malloc_arenas,
@@ -119,10 +118,11 @@ from energydataservice import Energidataservice
 from stromligning import Stromligning
 from components import Components, COMPONENT_LIST
 from execute import Execute
-from marginal import Marginal
+from marginal import Marginal, MARGINAL_TIME_OFFSETS
 from plan import Plan
 from fetch import Fetch, LoadSourceMissing
 from output import Output
+from additional_load import AdditionalLoad
 from userinterface import UserInterface
 from compare import Compare
 from plugin_system import PluginSystem
@@ -138,7 +138,7 @@ EXECUTION_STATE_MAX_AGE_MINUTES = 30
 EXECUTION_STATE_MAX_FUTURE_MINUTES = 5
 
 
-class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, Marginal, Execute, Output, UserInterface, GitHub):
+class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, Marginal, Execute, Output, AdditionalLoad, UserInterface, GitHub):
     """Main PredBat orchestrator combining all subsystems via multiple inheritance.
 
     Inherits from Hass (HA interface), Octopus (rate loading), Energidataservice, Stromligning,
@@ -271,6 +271,18 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         state = self.unit_conversion(entity_id, state, None, required_unit, going_to=True)
         return self.ha_interface.set_state(entity_id, state, attributes=attributes)
 
+    def delete_state_wrapper(self, entity_id):
+        """
+        Wrapper function to delete state from HA.
+        """
+        if not self.ha_interface:
+            self.log("Error: delete_state_wrapper - No HA interface available")
+            return False
+        if not hasattr(self.ha_interface, "delete_state"):
+            return False
+
+        return self.ha_interface.delete_state(entity_id)
+
     def fire_event_wrapper(self, domain, service):
         """
         Wrapper function to fire a HA event
@@ -380,6 +392,7 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.control_ledger = ControlLedger()
         self.control_ledger_restored = False
         self.control_monitor = ControlMonitor()
+        self.marginal_time_offsets = list(MARGINAL_TIME_OFFSETS)  # Marginal cost window offsets (minutes), replaced by calculate_marginal_costs() from marginal_forecast_hours
         self.inverter_needs_reset = False
         self.inverter_needs_reset_force = ""
         self.inverters = []
@@ -389,16 +402,18 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.manual_freeze_export_times = []
         self.manual_demand_times = []
         self.manual_api = []
+        self.load_forecast_delta_api = []
         self.manual_import_rates = {}
         self.manual_export_rates = {}
         self.manual_load_adjust = {}
+        self.house_load_additional_forecast_adjust = {}
+        self.house_load_additional_forecasts = {}
+        self.house_load_additional_forecast_today = {}
         self.config_index = {}
         self.dashboard_index = []
         self.dashboard_index_app = {}
         self.dashboard_values = {}
-        self.configured_prefix = self.args.get("prefix", "predbat")
-        self.prefix = normalise_entity_prefix(self.configured_prefix)
-        self.args["prefix"] = self.prefix
+        self.prefix = self.args.get("prefix", "predbat")
         self.current_status = None
         # The status sensor's state (unclamped) and detail as last written, so a repeated warning can keep both
         self.status_state = None
@@ -638,8 +653,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.car_force_hold_until = {}
         # Cars whose slots Predbat planned this cycle (plan_car_charging), so an export may cancel them
         self.car_planned_by_predbat = set()
-        # Cars a charger component can force-hold off: car_n -> the component's log name
-        self.car_force_holdable = {}
+        # Cars on a charger whose component has guest charging on: car_n -> the component's log name. Never cancelled
+        self.car_charging_guest = {}
         # (car_n, index) of the car slots an export may cancel this cycle, see calculate_plan()
         self.car_cancel_keys = frozenset()
         # car_n -> (start, end) of the car slots the plan cancels for an export, set by publish_car_plan()
@@ -668,6 +683,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.load_last_period = 0
         self.load_last_status = "baseline"
         self.dynamic_load_car_since = {}
+        # When each cloud inverter polled less often than the plan runs last delivered a new house load reading, and
+        # after how long it counts as stopped: {source: (read_at, max_age_seconds)} - see dynamic_load_car_load_age() (#6471)
+        self.load_reading_at = {}
         self.dynamic_load_car_cancelled = {}
         self.dynamic_load_car_warned = []
         self.dynamic_load_car_warned_iog_off = False
@@ -2590,8 +2608,6 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
 
         try:
             self.initialize_state()
-            if str(self.configured_prefix) != self.prefix:
-                self.log("Warn: apps.yaml prefix '{}' is not valid in a Home Assistant entity ID; using '{}' instead".format(self.configured_prefix, self.prefix))
 
             # Start all sub-components
             self.components = Components(self)
@@ -2745,6 +2761,17 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
             self.car_charging_now_poll()
             # The time no car charged in, which uses none of the Octopus Intelligent daily cap
             self.octopus_cap_poll()
+        if self.ha_interface.states_refresh_pending and not self.prediction_started:
+            # The web socket reconnected: once Home Assistant has finished starting, re-read every state so
+            # entities it lost in a restart are seen as missing and published again, then replan on them (#6355).
+            # Checked every tick, not only with update_pending, so a refresh held while HA starts is not lost.
+            # Under prediction_started, as run_time_loop's own state read is.
+            self.prediction_started = True
+            try:
+                if self.ha_interface.refresh_states_after_reconnect():
+                    self.update_pending = True
+            finally:
+                self.prediction_started = False
         if self.update_pending and not self.prediction_started:
             # Full update required
             self.update_pending = False

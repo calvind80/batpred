@@ -19,6 +19,7 @@ const DocsPage = lazy(() => import('./pages/DocsPage'))
 const LogPage = lazy(() => import('./pages/LogPage'))
 const ComponentsPage = lazy(() => import('./pages/ComponentsPage'))
 const BrowsePage = lazy(() => import('./pages/BrowsePage'))
+const KrakenKeyPage = lazy(() => import('./pages/KrakenKeyPage'))
 const InternalsPage = lazy(() => import('./pages/InternalsPage'))
 const ConfigPage = lazy(() => import('./pages/ConfigPage'))
 const ComparePage = lazy(() => import('./pages/ComparePage'))
@@ -29,6 +30,7 @@ const EntitiesPage = lazy(() => import('./pages/EntitiesPage'))
 const DiscoveryPage = lazy(() => import('./pages/DiscoveryPage'))
 const CardsPage = lazy(() => import('./pages/CardsPage'))
 const OverviewPage = lazy(() => import('./pages/OverviewPage'))
+const PluginPage = lazy(() => import('./pages/PluginPage'))
 
 import type { PlanData } from './types/plan'
 import type { PredbatStatus } from './types/status'
@@ -43,7 +45,8 @@ type ApiSource = 'plan' | 'status' | 'powerFlow'
 function App() {
   const themeSettings = useThemeSettings()
   const pathPage = window.location.pathname.replace(/\/+$/, '').split('/').pop() ?? 'dash'
-  const currentPage = new URLSearchParams(window.location.search).get('page') ?? (pathPage === 'ui' || !pathPage ? 'dash' : pathPage)
+  // A plugin page's query belongs to the plugin, so ?page= must not override the /ui/plugin path.
+  const currentPage = pathPage === 'plugin' ? 'plugin' : new URLSearchParams(window.location.search).get('page') ?? (pathPage === 'ui' || !pathPage ? 'dash' : pathPage)
 
   const API_FAILURE_THRESHOLD = 2
 
@@ -487,6 +490,7 @@ function App() {
   const planFreshness = snapshotState(planTimestamp, freshnessNow, 30 * 60_000, Boolean(apiErrors.plan))
   const powerFreshness = snapshotState(powerFlowUpdatedAt, freshnessNow, 10 * 60_000, Boolean(apiErrors.powerFlow))
   const livePowerFlow = powerFreshness === 'unavailable' ? null : powerFlowData
+  const pluginPages = statusData?.plugin_pages ?? []
   const navigationPlanStatus = apiErrors.status ? 'unavailable' : active ? 'calculating' : statusData?.calculating === false && planData?.plan ? planFreshness === 'current' ? 'ready' : planFreshness === 'stale' ? 'stale' : 'unavailable' : 'unavailable'
   const activityOverlay = active || chartLoading ? (
     <div className={`plan-calculating-overlay ${updating ? '' : 'is-non-blocking'}`} role="status" aria-live="polite">
@@ -508,7 +512,7 @@ function App() {
     </div>
   ) : null
 
-  if (currentPage === 'theme' || currentPage === 'apps_editor' || currentPage === 'docs' || currentPage === 'log' || currentPage === 'components' || currentPage === 'discovery' || currentPage === 'cards' || currentPage === 'browse' || currentPage === 'internals' || currentPage === 'config' || currentPage === 'compare' || currentPage === 'annual' || currentPage === 'chat' || currentPage === 'apps' || currentPage === 'entity') {
+  if (currentPage === 'theme' || currentPage === 'apps_editor' || currentPage === 'docs' || currentPage === 'log' || currentPage === 'components' || currentPage === 'discovery' || currentPage === 'cards' || currentPage === 'browse' || currentPage === 'kraken_key' || currentPage === 'internals' || currentPage === 'config' || currentPage === 'compare' || currentPage === 'annual' || currentPage === 'chat' || currentPage === 'apps' || currentPage === 'entity' || currentPage === 'plugin') {
     return (
       <>
         <a className="skip-link" href="#main-content">Skip to main content</a>
@@ -528,12 +532,13 @@ function App() {
             batteryStale={powerFreshness === 'stale'}
             socBoundaries={themeSettings.draft.socBoundaries}
             chatEnabled={statusData?.chat_enabled ?? false}
+            pluginPages={pluginPages}
             version={statusData?.version ?? ''}
           />
           <div className="app-content">
             <main id="main-content" tabIndex={-1}>
               <Suspense fallback={<div role="status" aria-live="polite">Loading…</div>}>
-                {currentPage === 'theme' ? <ThemePage {...themeSettings} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : <LogPage />}
+                {currentPage === 'theme' ? <ThemePage {...themeSettings} /> : currentPage === 'apps_editor' ? <AppsEditorPage /> : currentPage === 'docs' ? <DocsPage /> : currentPage === 'components' ? <ComponentsPage /> : currentPage === 'discovery' ? <DiscoveryPage /> : currentPage === 'cards' ? <CardsPage /> : currentPage === 'browse' ? <BrowsePage /> : currentPage === 'kraken_key' ? <KrakenKeyPage /> : currentPage === 'internals' ? <InternalsPage /> : currentPage === 'config' ? <ConfigPage onUpdatePendingChange={setConfigUpdatePending} /> : currentPage === 'compare' ? <ComparePage socBoundaries={themeSettings.draft.socBoundaries} /> : currentPage === 'annual' ? <AnnualPage /> : currentPage === 'chat' ? <ChatPage /> : currentPage === 'apps' ? <AppsPage /> : currentPage === 'entity' ? <EntitiesPage /> : currentPage === 'plugin' ? <PluginPage pages={pluginPages} /> : <LogPage />}
               </Suspense>
             </main>
           </div>
@@ -593,6 +598,7 @@ function App() {
           batteryStale={powerFreshness === 'stale'}
           socBoundaries={themeSettings.draft.socBoundaries}
           chatEnabled={statusData.chat_enabled}
+          pluginPages={pluginPages}
           version={statusData.version}
         />
 
@@ -603,6 +609,7 @@ function App() {
             {currentPage === 'plan' ? (
               <PlanPage
                 plan={planData.plan}
+                mode={statusData.mode}
                 batterySoc={livePowerFlow?.soc_percent ?? null}
                 batteryStale={powerFreshness === 'stale'}
                 socBoundaries={themeSettings.draft.socBoundaries}
@@ -661,7 +668,7 @@ function App() {
                   onUpdate={installLatestUpdate}
                 />
 
-                <PlanSummary plan={planData.plan} batterySoc={livePowerFlow?.soc_percent ?? null} batteryStale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />
+                <PlanSummary plan={planData.plan} mode={statusData.mode} batterySoc={livePowerFlow?.soc_percent ?? null} batteryStale={powerFreshness === 'stale'} socBoundaries={themeSettings.draft.socBoundaries} />
 
                 <PlanDescription description={planData.plan?.description} />
 
