@@ -105,6 +105,7 @@ from utils import (
     find_unmasked_secret_paths,
     secret_reference_yaml_loader,
     is_entity_id,
+    normalise_entity_prefix,
     mask_secret_args,
     malloc_trim,
     limit_malloc_arenas,
@@ -413,7 +414,9 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
         self.dashboard_index = []
         self.dashboard_index_app = {}
         self.dashboard_values = {}
-        self.prefix = self.args.get("prefix", "predbat")
+        self.configured_prefix = self.args.get("prefix", "predbat")
+        self.prefix = normalise_entity_prefix(self.configured_prefix)
+        self.args["prefix"] = self.prefix
         self.current_status = None
         # The status sensor's state (unclamped) and detail as last written, so a repeated warning can keep both
         self.status_state = None
@@ -2608,6 +2611,8 @@ class PredBat(hass.Hass, Octopus, Energidataservice, Stromligning, Fetch, Plan, 
 
         try:
             self.initialize_state()
+            if str(self.configured_prefix) != self.prefix:
+                self.log("Warn: apps.yaml prefix '{}' is not valid in a Home Assistant entity ID; using '{}' instead".format(self.configured_prefix, self.prefix))
 
             # Start all sub-components
             self.components = Components(self)

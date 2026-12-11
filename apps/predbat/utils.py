@@ -1256,6 +1256,16 @@ def prune_today(data, now_utc, midnight_utc, prune=True, group=15, prune_future=
     return results
 
 
+def normalise_entity_prefix(value):
+    """Return a Home Assistant-safe prefix for Predbat-generated entity IDs."""
+    raw = str(value or "predbat").strip().lower()
+    prefix = re.sub(r"[^a-z0-9_]+", "_", raw)
+    prefix = re.sub(r"_+", "_", prefix).strip("_")
+    if not prefix or not prefix[0].isalpha():
+        prefix = "predbat_{}".format(prefix).rstrip("_")
+    return prefix
+
+
 def services_send_power(args, direction=None, index=None):
     """
     Whether any start or freeze service (POWER_SERVICES) in apps.yaml sends the charge/discharge rate as {power}.
