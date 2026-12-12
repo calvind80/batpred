@@ -149,10 +149,13 @@ class WebSecurityTests(unittest.TestCase):
         web_iface.web_password = password
         web_iface.log = lambda *args: None
         # camera.door sits in the HA read cache, as a trusted chart view leaves it, which must not make it visible
-        web_iface.base = SimpleNamespace(dashboard_index=["predbat.status"], dashboard_index_app={}, arg_entity_ids={"sensor.inverter_soc"}, ha_interface=SimpleNamespace(db_mirror_list={"sensor.inverter_soc": True, "camera.door": True}))
+        web_iface.base = SimpleNamespace(
+            dashboard_index=["predbat.status"], dashboard_index_app={}, arg_entity_ids={"sensor.inverter_soc", "switch.inverter_charge"}, ha_interface=SimpleNamespace(db_mirror_list={"sensor.inverter_soc": True, "camera.door": True})
+        )
         states = {
             "predbat.status": {"state": "Demand", "attributes": {}},
             "sensor.inverter_soc": {"state": "50", "attributes": {}},
+            "switch.inverter_charge": {"state": "off", "attributes": {}},
             "camera.door": {"state": "idle", "attributes": {"access_token": "secret"}},
         }
         web_iface.get_state_wrapper = lambda *args, **kwargs: states
@@ -164,7 +167,11 @@ class WebSecurityTests(unittest.TestCase):
         """Without a login /api/state only shows Predbat's own and used entities; a login or HA ingress sees everything."""
         web_iface = self._entity_web()
         response = asyncio.run(web_iface.html_api_get_state(SimpleNamespace(query={}, headers={}, remote="192.168.1.20")))
-        self.assertEqual(sorted(json.loads(response.text)), ["predbat.status", "sensor.inverter_soc"])
+        self.assertEqual(sorted(json.loads(response.text)), ["predbat.status", "sensor.inverter_soc", "switch.inverter_charge"])
+        response = asyncio.run(web_iface.html_component_entities(SimpleNamespace(query={"filter": "."}, headers={}, remote="192.168.1.20")))
+        self.assertEqual([entity["entity_id"] for entity in json.loads(response.text)["entities"]], ["predbat.status", "sensor.inverter_soc", "switch.inverter_charge"])
+        response = asyncio.run(web_iface.html_component_entities(SimpleNamespace(query={"filter": "."}, headers={}, remote="172.30.32.2")))
+        self.assertIn("camera.door", [entity["entity_id"] for entity in json.loads(response.text)["entities"]])
         response = asyncio.run(web_iface.html_api_get_state(SimpleNamespace(query={"entity_id": "camera.door"}, headers={}, remote="192.168.1.20")))
         self.assertEqual(json.loads(response.text), {})
         response = asyncio.run(web_iface.html_api_get_state(SimpleNamespace(query={}, headers={}, remote="172.30.32.2")))
@@ -184,10 +191,16 @@ class WebSecurityTests(unittest.TestCase):
             """Send body to handler from a LAN address with no login."""
             return asyncio.run(handler(SimpleNamespace(json=AsyncMock(return_value=body), headers={}, remote="192.168.1.20")))
 
-        for body in ({"service": "lock/unlock", "data": {"entity_id": "lock.front_door"}}, {"service": "notify/mobile", "data": {"message": "hi"}}, {"service": "switch/turn_on", "data": {"entity_id": ["predbat.status", "camera.door"]}}):
+        for body in (
+            {"service": "lock/unlock", "data": {"entity_id": "lock.front_door"}},
+            {"service": "notify/mobile", "data": {"message": "hi"}},
+            {"service": "switch/turn_on", "data": {"entity_id": ["predbat.status", "camera.door"]}},
+            {"service": "notify/mobile", "data": {"entity_id": "sensor.inverter_soc", "message": "hi"}},
+            {"service": "switch/turn_on", "data": {"entity_id": "sensor.inverter_soc"}},
+        ):
             self.assertEqual(post(web_iface.html_api_post_service, body).status, 403, body)
         web_iface.base.call_service_wrapper.assert_not_called()
-        self.assertEqual(post(web_iface.html_api_post_service, {"service": "switch/turn_on", "data": {"entity_id": "sensor.inverter_soc"}}).status, 200)
+        self.assertEqual(post(web_iface.html_api_post_service, {"service": "switch.turn_on", "data": {"entity_id": "switch.inverter_charge"}}).status, 200)
         web_iface.base.call_service_wrapper.assert_called_once()
         self.assertEqual(post(web_iface.html_api_post_state, {"entity_id": "camera.door", "state": "x"}).status, 403)
         self.assertEqual(post(web_iface.html_api_post_state, {"entity_id": "predbat.status", "state": "x"}).status, 200)

@@ -3392,7 +3392,9 @@ chart.render();
             # Without a login, only services aimed at entities Predbat publishes or reads, never the rest of the house
             entity_ids = service_data.get("entity_id") if isinstance(service_data, dict) else None
             entity_ids = [entity_ids] if isinstance(entity_ids, str) else entity_ids
-            if not entity_ids or not isinstance(entity_ids, list) or not all(self.entity_visible(request, entity_id) for entity_id in entity_ids):
+            # The service must belong to each target's own domain too, or notify/shell_command could ride on a visible entity_id
+            domain = str(service).replace(".", "/", 1).split("/")[0].lower()
+            if not entity_ids or not isinstance(entity_ids, list) or not all(self.entity_visible(request, entity_id) and str(entity_id).lower().split(".")[0] == domain for entity_id in entity_ids):
                 return web.json_response({"result": "error", "error": "Service calls without a login must target Predbat's own entities"}, status=403)
         if service:
             result = self.base.call_service_wrapper(service, **service_data)
@@ -6965,7 +6967,8 @@ location.replace(modern ? './ui/' : DESTINATION);
             if not event_filter:
                 return web.json_response({"entities": []}, status=200)
 
-            entities = self.get_entities_matching_filter(event_filter)
+            visible = self.visible_entity_ids(request)
+            entities = [entity for entity in self.get_entities_matching_filter(event_filter) if visible is None or entity["entity_id"].lower() in visible]
             return web.json_response({"entities": entities}, status=200)
 
         except Exception as e:

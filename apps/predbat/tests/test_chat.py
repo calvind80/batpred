@@ -2123,6 +2123,10 @@ def test_write_confirmation_rejects_replayed_provider_id(my_predbat):
             approvals = agent.store.get_approvals(cid)
             assert [entry["call_id"] for entry in approvals] == [first, second]
             assert [entry["status"] for entry in approvals] == ["approved", "rejected"]
+            # The UI badges the tool row by the provider's id, so every card and answer must still carry it
+            assert [entry["tool_call_id"] for entry in approvals] == ["reused-provider-id", "reused-provider-id"]
+            events = agent.events_since(0, cid)[0]
+            assert [event["data"]["tool_call_id"] for event in events if event["type"] in ("confirm", "confirm_result")] == ["reused-provider-id"] * 4
         finally:
             for task in tasks:
                 if not task.done():

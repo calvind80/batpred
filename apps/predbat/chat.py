@@ -2346,7 +2346,8 @@ class ChatAgent(ComponentBase):
                 # The card is kept, not just the fact that something is pending: a client that
                 # reconnects or reloads has no other way to get it back, and without it the user
                 # is left with a turn that waits for an answer to a question no longer on screen.
-                card = {"call_id": approval_id, "name": name, "arguments": self._confirmation_card_arguments(name, arguments)}
+                # tool_call_id is the provider's id, which the UI uses to badge the tool row this approval belongs to
+                card = {"call_id": approval_id, "tool_call_id": call_id, "name": name, "arguments": self._confirmation_card_arguments(name, arguments)}
                 self.pending_confirm[approval_id] = {"conversation_id": conversation_id, "turn_id": turn_id, "approved": None, "card": card}
             # Persisted as a record of the decision, so it survives a reconnect or a restart and
             # the transcript shows what was asked. Never enters `messages`, so it is never
@@ -2413,7 +2414,8 @@ class ChatAgent(ComponentBase):
             if pending is None or pending.get("conversation_id") != conversation_id or pending.get("approved") is not None:
                 return False
             pending["approved"] = bool(approved)
-        self.emit(conversation_id, "confirm_result", {"call_id": call_id, "approved": bool(approved)})
+            tool_call_id = pending.get("card", {}).get("tool_call_id")
+        self.emit(conversation_id, "confirm_result", {"call_id": call_id, "tool_call_id": tool_call_id, "approved": bool(approved)})
         return True
 
     async def await_confirmation(self, call_id):
