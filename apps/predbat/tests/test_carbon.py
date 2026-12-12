@@ -669,7 +669,8 @@ def _test_single_fw48h_fetch(my_predbat=None):
         mock_session_class.return_value = mock_session
         with patch("carbon.datetime") as mock_datetime:
             # Mock datetime.now() to return fixed time with timezone
-            fixed_now = datetime(2025, 12, 20, 14, 0, 0, tzinfo=timezone.utc)
+            # Mid-slot, so the request has to round down to the start of the 14:00 half-hour
+            fixed_now = datetime(2025, 12, 20, 14, 17, 42, tzinfo=timezone.utc)
             mock_datetime.now.return_value = fixed_now
             mock_datetime.strptime = datetime.strptime
             mock_datetime.side_effect = lambda *args, **kw: datetime(*args, **kw)
@@ -1391,6 +1392,8 @@ def _test_publish_frequency(my_predbat=None):
         assert run_async(api.run(0, True)) is True
     assert len(publishes) == 1, "a successful fetch publishes once"
     for seconds in (60, 120, 180):
+        # Pinned to now's slot, so a run that crosses a :00 or :30 boundary mid-test can't add a publish
+        api.published_slot = api.current_slot(datetime.now(timezone.utc))
         run_async(api.run(seconds, False))
     assert len(publishes) == 1, "minutes inside the same half-hour slot don't republish"
     api.published_slot = api.published_slot - timedelta(minutes=30)

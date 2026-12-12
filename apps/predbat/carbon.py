@@ -54,7 +54,8 @@ class CarbonAPI(ComponentBase):
         # which is the entire forecast horizon it publishes, so one request from now covers everything
         # available. It has to be built in UTC - a local date is a day out between midnight and 01:00
         # under BST. Asking from a date further ahead than the horizon just returns an empty body.
-        date_from = datetime.now(timezone.utc).strftime(TIME_FORMAT_CARBON)
+        # Asked from the start of the current half-hour, so the slot covering now is included however the API rounds.
+        date_from = self.current_slot(datetime.now(timezone.utc)).strftime(TIME_FORMAT_CARBON)
         postcode = self.postcode
 
         # Shorten postcode, remove anything after the space as we just need the stem
