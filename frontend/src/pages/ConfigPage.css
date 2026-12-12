@@ -58,7 +58,7 @@
 .config-table strong, .config-table small { display: block; }
 .config-table strong { color: var(--color-text); }
 .config-setting-name { display: flex; align-items: center; gap: 0.4rem; }
-.config-help { position: relative; color: var(--color-text-muted); cursor: help; }
+.config-help { color: var(--color-text-muted); cursor: help; }
 .popup.config-help-popup { --popup-width: min(22rem, 70vw); background: var(--color-text); color: var(--color-surface); font-size: 0.87rem; font-weight: 400; line-height: 1.35; }
 .config-table small { margin-top: 0.2rem; color: var(--color-text-muted); font-size: 0.82rem; line-height: 1.4; }
 .config-table td.is-changed { color: var(--color-warning-text); font-weight: 700; }
