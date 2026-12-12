@@ -390,6 +390,7 @@ idetails
 idxs
 IEND
 iess
+iface
 iflux
 IHDR
 IIBBBBB
@@ -763,6 +764,7 @@ slugified
 slugifies
 slugify
 slugifying
+smarch
 smartflex
 snakeviz
 snprintf
