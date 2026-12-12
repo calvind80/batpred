@@ -451,6 +451,10 @@ function RateCell({
                 <span
                   className="plan-rate-predicted plan-tooltip-trigger"
                   aria-label="Predicted rate"
+                  onClick={(event) => {
+                    // A tap shows the explanation (Popup opens it) instead of opening the rate editor.
+                    if ((event.nativeEvent as PointerEvent).pointerType !== 'mouse') event.stopPropagation()
+                  }}
                 >
                   <NordPoolIcon />
                   <Popup>Predicted rate: Predbat is using Nord Pool data until the tariff publishes this period’s rate.</Popup>
@@ -1849,7 +1853,7 @@ export default function PlanTable({
                            */
                           aria-expanded={isPast && !actionSheetLayout && !menuOpen ? undefined : menuOpen}
                           aria-haspopup={isPast ? (actionSheetLayout || menuOpen ? 'dialog' : undefined) : 'menu'}
-                          aria-describedby={isPast ? `${tooltipIdPrefix}-tooltip-${index}` : undefined}
+                          aria-describedby={isPast && !menuOpen ? `${tooltipIdPrefix}-tooltip-${index}` : undefined}
                           onPointerDown={(event) => {
                             lastActionPointerType.current = event.pointerType
                           }}
@@ -1919,9 +1923,12 @@ export default function PlanTable({
                           )}
                         </button>
 
-                        <Popup placement="above" id={`${tooltipIdPrefix}-tooltip-${index}`} className="plan-action-tooltip">
-                          {actionTooltip}
-                        </Popup>
+                        {/* The open menu replaces the explanation; unmounting closes it so it cannot reopen out of place. */}
+                        {!menuOpen && (
+                          <Popup placement="above" id={`${tooltipIdPrefix}-tooltip-${index}`} className="plan-action-tooltip">
+                            {actionTooltip}
+                          </Popup>
+                        )}
 
                         {menuOpen && (
                           <div

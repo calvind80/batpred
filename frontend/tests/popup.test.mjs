@@ -14,6 +14,7 @@ function setup(placement, left, top) {
   vm.runInNewContext(code, context)
   const trigger = Object.assign(new EventTarget(), {
     matches: () => false,
+    contains: (node) => node === trigger,
     getBoundingClientRect: () => ({ left, top, bottom: top + 20, right: left + 20, width: 20 })
   })
   const popup = {
@@ -65,11 +66,30 @@ test('the Config page help renders through Popup, not a clipped ::after', () => 
   assert.doesNotMatch(css, /config-help::after/)
 })
 
-test('scrolling the trigger out of view closes the popup', () => {
+test('scrolling the trigger out of view hides the popup until it scrolls back', () => {
   const { popup, trigger, window } = setup('below', 100, 100)
+  const visible = trigger.getBoundingClientRect
   trigger.dispatchEvent(new Event('focusin'))
   assert.equal(popup.hidden, false)
   trigger.getBoundingClientRect = () => ({ left: 100, top: -40, bottom: -20, right: 120, width: 20 })
   window.dispatchEvent(new Event('scroll'))
+  assert.equal(popup.hidden, true)
+  trigger.getBoundingClientRect = visible
+  window.dispatchEvent(new Event('scroll'))
+  assert.equal(popup.hidden, false)
+})
+
+test('a tap opens a trigger that cannot take focus, and a tap elsewhere closes it', () => {
+  const { popup, trigger, document } = setup('below', 100, 100)
+  trigger.dispatchEvent(Object.assign(new Event('pointerdown'), { pointerType: 'mouse' }))
+  trigger.dispatchEvent(new Event('click'))
+  assert.equal(popup.hidden, true, 'a mouse click leaves it to hover')
+  trigger.dispatchEvent(Object.assign(new Event('pointerdown'), { pointerType: 'touch' }))
+  trigger.dispatchEvent(new Event('click'))
+  assert.equal(popup.hidden, false)
+  const tapOn = (target) => document.dispatchEvent(Object.defineProperty(new Event('pointerdown'), 'target', { value: target }))
+  tapOn(trigger)
+  assert.equal(popup.hidden, false, 'a tap on the trigger keeps it open')
+  tapOn({})
   assert.equal(popup.hidden, true)
 })
