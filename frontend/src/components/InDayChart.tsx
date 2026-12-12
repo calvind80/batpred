@@ -1,3 +1,4 @@
+import Popup from './Popup'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Chart,
@@ -72,7 +73,7 @@ function InDayLegend({ item }: { item: InDayLegendItem }) {
         aria-hidden="true"
       />
       <span>{item.label}</span>
-      <span className="battery-chart-help-popup" role="tooltip">{item.description}</span>
+      <Popup className="battery-chart-help-popup">{item.description}</Popup>
     </span>
   )
 }
@@ -287,7 +288,7 @@ export default function InDayChart({ data }: InDayChartProps) {
         <div>
           <span className="battery-chart-summary-help" tabIndex={0}>
             Current adjustment
-            <span className="battery-chart-help-popup" role="tooltip">The correction Predbat applies to the remaining load forecast based on today’s usage so far.</span>
+            <Popup className="battery-chart-help-popup">The correction Predbat applies to the remaining load forecast based on today’s usage so far.</Popup>
           </span>
           <strong>{formatAdjustment(currentAdjustment)}</strong>
         </div>

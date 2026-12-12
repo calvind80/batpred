@@ -1,3 +1,4 @@
+import Popup from './Popup'
 import { Fragment, useEffect, useId, useState, useRef, type CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
 
@@ -449,10 +450,10 @@ function RateCell({
               {isPredicted && (
                 <span
                   className="plan-rate-predicted plan-tooltip-trigger"
-                  data-tooltip="Predicted rate: Predbat is using Nord Pool data until the tariff publishes this period’s rate."
                   aria-label="Predicted rate"
                 >
                   <NordPoolIcon />
+                  <Popup>Predicted rate: Predbat is using Nord Pool data until the tariff publishes this period’s rate.</Popup>
                 </span>
               )}
             </span>
@@ -1331,8 +1332,9 @@ function ColumnHeading({ label, mobileLabel, icon, mobileTone, help }: ColumnHea
         </span>
       )}
 
-      <span className="plan-tooltip-trigger" data-tooltip={help} tabIndex={0} aria-label={help}>
+      <span className="plan-tooltip-trigger" tabIndex={0} aria-label={help}>
         <FontAwesomeIcon icon={faCircleInfo} />
+        <Popup>{help}</Popup>
       </span>
     </span>
   )
@@ -1441,7 +1443,7 @@ export default function PlanTable({
 
       // Measure from the unshifted position. Otherwise, a later measurement
       // treats the previous correction as the starting point and can move the
-      // tooltip back outside the viewport.
+      // menu back outside the viewport.
       element.style.removeProperty(shiftProperty)
 
       const viewport = window.visualViewport
@@ -1464,14 +1466,6 @@ export default function PlanTable({
     if (menu && getComputedStyle(menu).position !== 'fixed') {
       constrainFloatingElement(menu, '--plan-action-menu-shift')
     }
-  }
-
-  function constrainActionTooltip(tooltip: HTMLSpanElement | null) {
-    constrainFloatingElement(tooltip, '--plan-action-tooltip-shift')
-  }
-
-  function constrainActionTooltipForControl(control: HTMLElement) {
-    constrainActionTooltip(control.querySelector<HTMLSpanElement>('.plan-action-tooltip'))
   }
 
   const [colourStyle, setColourStyle] = useState<'dots' | 'cells'>(() => {
@@ -1832,12 +1826,6 @@ export default function PlanTable({
                         className={['plan-action-control', menuOpen ? 'is-open' : '']
                           .filter(Boolean)
                           .join(' ')}
-                        onPointerEnter={(event) => {
-                          constrainActionTooltipForControl(event.currentTarget)
-                        }}
-                        onFocusCapture={(event) => {
-                          constrainActionTooltipForControl(event.currentTarget)
-                        }}
                         onPointerDown={(event) => {
                           event.stopPropagation()
                         }}
@@ -1931,9 +1919,9 @@ export default function PlanTable({
                           )}
                         </button>
 
-                        <span ref={constrainActionTooltip} id={`${tooltipIdPrefix}-tooltip-${index}`} className="plan-action-tooltip" role="tooltip">
+                        <Popup placement="above" id={`${tooltipIdPrefix}-tooltip-${index}`} className="plan-action-tooltip">
                           {actionTooltip}
-                        </span>
+                        </Popup>
 
                         {menuOpen && (
                           <div

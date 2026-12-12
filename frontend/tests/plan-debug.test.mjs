@@ -29,6 +29,16 @@ function loadTypeScriptModule(path) {
   return module.exports
 }
 
+function loadPopup() {
+  const source = fs.readFileSync(fileURLToPath(new URL('../src/components/Popup.tsx', import.meta.url)), 'utf8')
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 }
+  }).outputText
+  const module = { exports: {} }
+  vm.runInNewContext(compiled, { module, exports: module.exports, require: specifier => specifier.endsWith('.css') ? {} : require(specifier) })
+  return module.exports
+}
+
 function loadPlanTable(globals = {}) {
   const source = fs.readFileSync(componentPath, 'utf8')
   const compiled = ts.transpileModule(source, {
@@ -57,6 +67,10 @@ function loadPlanTable(globals = {}) {
 
       if (specifier.endsWith('/utils/plan')) {
         return loadTypeScriptModule(planUtilityPath)
+      }
+
+      if (specifier === './Popup') {
+        return loadPopup()
       }
 
       if (specifier === './NordPoolIcon') {
@@ -171,7 +185,7 @@ test('historical warnings show a flag and all errors in the action tooltip', () 
   })
   assert.match(html, /data-icon="flag"/)
   assert.match(html, /class="[^"]*plan-warning-flag/)
-  const tooltip = html.match(/role="tooltip">(.*?)<\/span>/)?.[1]
+  const tooltip = html.match(/class="popup plan-action-tooltip"[^>]*>(.*?)<\/span>/)?.[1]
   assert.ok(tooltip?.includes('Warn: Sensor &lt;unavailable&gt;; Error: Inverter offline'))
   assert.doesNotMatch(renderPlanTable(false), /data-icon="flag"/)
 })
@@ -448,7 +462,7 @@ test('a past slot is described by its explanation instead of being disabled', ()
   const pastButton = html.match(/<button[^>]*aria-describedby="([^"]+)"[^>]*>/)
   assert.ok(pastButton, 'past slot button is described by its tooltip')
   assert.doesNotMatch(pastButton[0], /aria-haspopup|aria-expanded/)
-  assert.match(html, new RegExp(`id="${pastButton[1]}" class="plan-action-tooltip" role="tooltip">[^<]*Error: Inverter offline`))
+  assert.match(html, new RegExp(`id="${pastButton[1]}"[^>]*role="tooltip" class="popup plan-action-tooltip"[^>]*>[^<]*Error: Inverter offline`))
   assert.match(html, /aria-haspopup="menu"/)
   assert.doesNotMatch(html, /aria-disabled="true"[^>]*plan-action|plan-action[^>]*aria-disabled="true"/)
 })
