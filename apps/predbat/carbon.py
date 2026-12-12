@@ -34,6 +34,7 @@ class CarbonAPI(ComponentBase):
         self.automatic = automatic
         self.last_fetch_error = None
         self.failing_since = None
+        self.published_slot = None
         self.failures_total = 0
         self.last_updated_timestamp = None
         self.carbon_data_points = []
@@ -161,12 +162,18 @@ class CarbonAPI(ComponentBase):
             return self.last_fetch_error or "No current carbon forecast"
         return None
 
+    @staticmethod
+    def current_slot(now_utc):
+        """Return the start of the half-hour forecast slot holding now_utc."""
+        return now_utc.replace(minute=now_utc.minute - now_utc.minute % 30, second=0, microsecond=0)
+
     def publish_carbon_data(self):
         """
         Publish the latest carbon data to the system
         """
         value_now = "unknown"
         now_utc = datetime.now(timezone.utc)
+        self.published_slot = self.current_slot(now_utc)
         for point in self.carbon_data_points:
             from_time = strptime_aware(point["from"], TIME_FORMAT_HA)
             to_time = strptime_aware(point["to"], TIME_FORMAT_HA)
@@ -220,7 +227,12 @@ class CarbonAPI(ComponentBase):
         success = True
         if first or (seconds % (15 * 60) == 0):  # Existing startup backoff, then retry failed refreshes every 15 minutes
             success = await self.fetch_carbon_data()
-        self.publish_carbon_data()
+            if not success:
+                # A successful fetch has already published; a failed one publishes its refresh_error
+                self.publish_carbon_data()
+        elif self.published_slot != self.current_slot(datetime.now(timezone.utc)):
+            # The current value only changes at a half-hour boundary, so don't rewrite the whole forecast every minute
+            self.publish_carbon_data()
         if self.is_alive():
             # Liveness follows is_alive(), so the registry's 60-minute heartbeat check doesn't end the grace period early
             self.update_success_timestamp()

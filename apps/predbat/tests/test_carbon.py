@@ -27,6 +27,7 @@ class MockCarbonAPI(CarbonAPI):
         self.automatic = False
         self.last_fetch_error = None
         self.failing_since = None
+        self.published_slot = None
         self.api_started = True
         self.failures_total = 0
         self.last_updated_timestamp = None
@@ -100,6 +101,7 @@ def test_carbon(my_predbat=None):
         ("startup_failure", _test_startup_failure_starts, "A failed first fetch still starts the component"),
         ("grace_heartbeat", _test_grace_heartbeat, "Liveness heartbeat follows is_alive() through the grace period"),
         ("malformed_points", _test_malformed_points_skipped, "Malformed points are skipped, not the whole response"),
+        ("publish_frequency", _test_publish_frequency, "The sensor is published on a fetch or a new half-hour slot, not every minute"),
         ("timeout", _test_fetch_carbon_data_timeout, "Timeout handling"),
         ("json_error", _test_fetch_carbon_data_json_error, "JSON parsing error"),
         ("empty_data", _test_fetch_carbon_data_empty, "Empty data response"),
@@ -1369,4 +1371,37 @@ def _test_malformed_points_skipped(my_predbat=None):
         assert run_async(api.fetch_carbon_data()) is True
     assert len(api.carbon_data_points) == good and api.last_fetch_error is None
     assert sum("Skipping invalid carbon forecast point" in line for line in api.log_messages) == 3
+    return 0
+
+
+def _test_publish_frequency(my_predbat=None):
+    """One publish per successful fetch, one per failed refresh, and otherwise only when the half-hour slot changes."""
+    api = MockCarbonAPI()
+    publishes = []
+    original = api.dashboard_item
+
+    def counting_dashboard_item(entity_id, state, attributes, app=None):
+        """Count each publish before recording it."""
+        publishes.append(entity_id)
+        original(entity_id, state, attributes, app=app)
+
+    api.dashboard_item = counting_dashboard_item
+    response = create_aiohttp_mock_response(status=200, json_data=_carbon_api_response(datetime.now(timezone.utc) - timedelta(minutes=5), 48))
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(response)):
+        assert run_async(api.run(0, True)) is True
+    assert len(publishes) == 1, "a successful fetch publishes once"
+    for seconds in (60, 120, 180):
+        run_async(api.run(seconds, False))
+    assert len(publishes) == 1, "minutes inside the same half-hour slot don't republish"
+    api.published_slot = api.published_slot - timedelta(minutes=30)
+    run_async(api.run(240, False))
+    assert len(publishes) == 2, "a new half-hour slot republishes the current value"
+    with patch("carbon.aiohttp.ClientSession") as factory:
+        run_async(api.run(900, False))
+        factory.assert_not_called()
+    assert len(publishes) == 2, "a cached poll doesn't republish"
+    api.last_updated_timestamp = datetime.now(timezone.utc) - timedelta(hours=5)
+    with patch("carbon.aiohttp.ClientSession", return_value=create_aiohttp_mock_session(exception=asyncio.TimeoutError())):
+        run_async(api.run(1800, False))
+    assert len(publishes) == 3 and "TimeoutError" in api.dashboard_items["sensor.predbat_carbon_intensity"]["attributes"]["refresh_error"], "a failed refresh publishes its error"
     return 0
